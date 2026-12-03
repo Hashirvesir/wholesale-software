@@ -15,6 +15,7 @@ use App\Models\PaymentSplit;
 use App\Models\Setting;
 use App\Models\Expense;
 use App\Models\Purchase;
+use App\Models\Salesman;
 use App\Traits\TracksActivity;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -62,7 +63,19 @@ class OfflineSyncController extends Controller
                     ];
                 });
 
-            $warehouses = Warehouse::where('status', true)->get(['id', 'name']);
+            $parties = Party::where('status', true)
+                ->orderBy('name')
+                ->get()
+                ->map(function ($party) {
+                    return [
+                        'id' => $party->id,
+                        'name' => $party->name,
+                        'type' => $party->type,
+                        'balance' => (float)$party->getCurrentBalance(),
+                    ];
+                });
+
+            $warehouses = Warehouse::where('status', true)->get(['id', 'name', 'location']);
 
             $products = Product::with(['stocks', 'category', 'unit', 'brand'])
                 ->where('status', 1)
@@ -82,16 +95,16 @@ class OfflineSyncController extends Controller
                         'wholesale_price' => (float)($product->wholesale_price ?? $product->sale_price),
                         'retail_price' => (float)($product->retail_price ?? $product->sale_price),
                         'dealer_price' => (float)($product->dealer_price ?? $product->sale_price),
-                        'purchase_price' => (float)$product->purchase_price,
-                        'warehouse_stocks' => $product->stocks->pluck('qty', 'warehouse_id'),
-                        'warehouse_costs' => $product->stocks->pluck('avg_cost', 'warehouse_id'),
+                        'current_stock' => (float)$product->getCurrentStock(),
+                        'warehouse_stocks' => $product->stocks->pluck('qty', 'warehouse_id')->map(fn($q) => (float)$q),
+                        'warehouse_costs' => $product->stocks->pluck('avg_cost', 'warehouse_id')->map(fn($c) => (float)$c),
                     ];
                 });
 
             $paymentAccounts = ChartOfAccount::where('type', 'Asset')
                 ->whereNotIn('name', ['Inventory', 'Accounts Receivable'])
                 ->where('status', true)
-                ->get(['id', 'name']);
+                ->get(['id', 'name', 'type']);
 
             $settings = Setting::first();
 
@@ -111,6 +124,7 @@ class OfflineSyncController extends Controller
 
             return [
                 'customers' => $customers,
+                'parties' => $parties,
                 'products' => $products,
                 'warehouses' => $warehouses,
                 'payment_accounts' => $paymentAccounts,
@@ -233,11 +247,16 @@ class OfflineSyncController extends Controller
             try {
                 $sale = DB::transaction(function () use ($rawSale, $offlineId, $settings, $accountsReceivable, $salesAccount, $cogsAccount, $inventoryAccount) {
                     $partyId = $rawSale['party_id'];
-                    $warehouseId = $rawSale['warehouse_id'];
+                    $warehouseId = auth()->user()?->warehouse_id
+                        ?: ($rawSale['warehouse_id'] ?? ($settings->shop_warehouse_id ?? Warehouse::first()->id ?? 1));
                     $saleDate = $rawSale['date'] ?? now()->toDateString();
-                    $note = ($rawSale['note'] ?? '') . ' [Offline Synced]';
+                    $note = trim(($rawSale['note'] ?? '') . ' [Offline Synced]');
                     $payments = $rawSale['payments'] ?? [];
                     $items = $rawSale['items'] ?? [];
+
+                    if (empty($items)) {
+                        throw new \InvalidArgumentException('Offline sale must contain at least one item.');
+                    }
 
                     $subtotal = 0;
                     foreach ($items as $item) {
@@ -258,7 +277,11 @@ class OfflineSyncController extends Controller
                     }
                     $invoicePaidAmount = min($total, $totalPaid + $advanceUsed);
 
-                    $salesmanId = $rawSale['salesman_id'] ?? auth()->id();
+                    // salesman_id references salesmen(id), never users(id)
+                    $requestedSalesmanId = $rawSale['salesman_id'] ?? null;
+                    $salesmanId = ($requestedSalesmanId && Salesman::where('id', $requestedSalesmanId)->exists())
+                        ? $requestedSalesmanId
+                        : ($party->salesman_id ?? null);
 
                     $sale = Sale::create([
                         'offline_id' => $offlineId,
@@ -338,7 +361,7 @@ class OfflineSyncController extends Controller
                             'debit' => $totalCogs,
                             'credit' => 0,
                             'date' => $sale->date,
-                            'reference_type' => 'sale_cogs',
+                            'reference_type' => 'sale',
                             'reference_id' => $sale->id,
                             'note' => "COGS for Offline Sale #{$sale->id}",
                         ]);
@@ -350,7 +373,7 @@ class OfflineSyncController extends Controller
                             'debit' => 0,
                             'credit' => $totalCogs,
                             'date' => $sale->date,
-                            'reference_type' => 'sale_cogs',
+                            'reference_type' => 'sale',
                             'reference_id' => $sale->id,
                             'note' => "Inventory reduced for Offline Sale #{$sale->id}",
                         ]);
@@ -444,17 +467,26 @@ class OfflineSyncController extends Controller
             }
 
             try {
-                $payment = DB::transaction(function () use ($rawPayment, $offlineId) {
+                $payment = DB::transaction(function () use ($rawPayment, $offlineId, $settings) {
                     $isDirect = !empty($rawPayment['is_direct_payment']) || empty($rawPayment['party_id']);
                     $partyId = $isDirect ? null : $rawPayment['party_id'];
-                    $party = $partyId ? Party::find($partyId) : null;
-                    $warehouseId = $rawPayment['warehouse_id'] ?? Warehouse::first()->id ?? 1;
+                    $party = $partyId ? Party::findOrFail($partyId) : null;
+                    $warehouseId = auth()->user()?->warehouse_id
+                        ?: ($rawPayment['warehouse_id'] ?? ($settings->shop_warehouse_id ?? Warehouse::first()->id ?? 1));
                     $fromAccount = ChartOfAccount::findOrFail($rawPayment['from_account_id']);
-                    $amount = (float)$rawPayment['amount'];
-                    $paymentType = $rawPayment['payment_type'] ?? 'received';
+                    $amount = (float)($rawPayment['amount'] ?? 0);
+                    if ($amount <= 0) {
+                        throw new \InvalidArgumentException('Payment amount must be greater than zero.');
+                    }
+                    $paymentType = in_array($rawPayment['payment_type'] ?? 'received', ['received', 'paid'], true)
+                        ? ($rawPayment['payment_type'] ?? 'received')
+                        : 'received';
                     $date = $rawPayment['date'] ?? now()->toDateString();
-                    $note = ($rawPayment['note'] ?? '') . ' [Offline Synced]';
-                    $salesmanId = $rawPayment['salesman_id'] ?? auth()->id();
+                    $note = trim(($rawPayment['note'] ?? '') . ' [Offline Synced]');
+                    $requestedSalesmanId = $rawPayment['salesman_id'] ?? null;
+                    $salesmanId = ($requestedSalesmanId && Salesman::where('id', $requestedSalesmanId)->exists())
+                        ? $requestedSalesmanId
+                        : null;
 
                     $payment = Payment::create([
                         'offline_id' => $offlineId,
@@ -539,7 +571,9 @@ class OfflineSyncController extends Controller
                         // Standard Party payment
                         $receivableAcc = ChartOfAccount::where('name', 'Accounts Receivable')->first();
                         $payableAcc = ChartOfAccount::where('name', 'Accounts Payable')->first();
-                        $targetAcc = ($party->type === 'customer') ? $receivableAcc : $payableAcc;
+                        $targetAcc = ($party->type === 'customer' || ($party->type === 'both' && $paymentType === 'received'))
+                            ? $receivableAcc
+                            : $payableAcc;
 
                         if ($paymentType === 'received') {
                             // Debit cash/bank account
@@ -617,6 +651,10 @@ class OfflineSyncController extends Controller
                     'message' => $e->getMessage(),
                 ];
             }
+        }
+
+        if (count($syncedCustomers) > 0 || count($syncedSales) > 0 || count($syncedPayments) > 0) {
+            Cache::forget('offline_master_data_payload');
         }
 
         return response()->json([

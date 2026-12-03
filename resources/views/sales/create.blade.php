@@ -655,6 +655,35 @@
                 hideZeroStock: {{ ($settings && $settings->hide_zero_stock_in_sale) ? 'true' : 'false' }},
                 hideNegativeStock: {{ ($settings && $settings->hide_negative_stock_in_sale) ? 'true' : 'false' }},
 
+                init() {
+                    const syncFromMaster = (onlyIfOfflineOrEmpty = true) => {
+                        try {
+                            const isOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                            if (onlyIfOfflineOrEmpty && !isOffline && this.products.length > 0 && this.customers.length > 0) {
+                                return;
+                            }
+                            const raw = localStorage.getItem('invenco_offline_master_data');
+                            const master = raw ? JSON.parse(raw) : (window.OfflineSync?.masterData || null);
+                            if (master) {
+                                if (Array.isArray(master.products) && master.products.length > 0) {
+                                    this.products = master.products;
+                                }
+                                if (Array.isArray(master.customers) && master.customers.length > 0) {
+                                    this.customers = master.customers;
+                                }
+                            }
+                        } catch (err) {}
+                    };
+
+                    syncFromMaster(true);
+                    window.addEventListener('offline-sync-completed', () => syncFromMaster(false));
+                    window.addEventListener('offline-status-changed', () => {
+                        if (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
+                            syncFromMaster(true);
+                        }
+                    });
+                },
+
                 addItem() {
                     this.items.push({
                         product_id: '',
@@ -1033,7 +1062,7 @@
                     }
                 },
 
-                submitForm(e) {
+                async submitForm(e) {
                     if (this.isSubmitting) return;
 
                     let hasError = false;
@@ -1105,11 +1134,37 @@
                         if (!proceed) return;
                     }
 
+                    // Determine true connectivity (detect mid-session Wi-Fi drop before form POST)
+                    let isReallyOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                    if (!isReallyOffline) {
+                        try {
+                            const ctrl = new AbortController();
+                            const tId = setTimeout(() => ctrl.abort(), 2000);
+                            const pingRes = await fetch('/api/offline/ping?_t=' + Date.now(), {
+                                method: 'GET',
+                                cache: 'no-store',
+                                signal: ctrl.signal
+                            });
+                            clearTimeout(tId);
+                            if (!pingRes.ok && pingRes.status >= 500) {
+                                isReallyOffline = true;
+                            }
+                        } catch (pingErr) {
+                            isReallyOffline = true;
+                        }
+                    }
+
                     // Check if offline: Save in local offline queue
-                    if (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
+                    if (isReallyOffline) {
+                        const grandTotal = this.calculateGrandTotal();
+                        const paidTotal = this.paidAmount();
+                        const billDue = Math.max(0, grandTotal - paidTotal);
+
                         const offlinePayload = {
                             party_id: this.party_id,
+                            customer_name: this.customerSearch || 'Customer',
                             warehouse_id: this.warehouse_id,
+                            salesman_id: this.salesman_id || null,
                             date: document.querySelector('input[name="date"]')?.value || new Date().toISOString().split('T')[0],
                             items: this.items.filter(i => i.product_id).map(i => ({
                                 product_id: i.product_id,
@@ -1121,11 +1176,16 @@
                                 amount: parseFloat(p.amount) || 0
                             })),
                             discount_amount: parseFloat(this.discount_amount) || 0,
+                            total_amount: grandTotal,
                             note: document.querySelector('textarea[name="note"]')?.value || ''
                         };
 
                         if (window.OfflineSync) {
                             window.OfflineSync.saveOfflineSale(offlinePayload);
+                            window.OfflineSync.deductLocalStock(this.warehouse_id, offlinePayload.items);
+                            if (!this.isWalkIn() && billDue > 0) {
+                                window.OfflineSync.adjustLocalCustomerBalance(this.party_id, billDue);
+                            }
                         }
 
                         if (confirm('Offline Mode: Sale saved to local queue! It will sync automatically when back online.\n\nClick OK to start a new sale, or Cancel to go to Sales list.')) {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wholesale-offline-v1';
+const CACHE_NAME = 'wholesale-offline-v3';
 const STATIC_ASSETS = [
     '/offline',
     '/manifest.json',
@@ -6,43 +6,28 @@ const STATIC_ASSETS = [
     '/favicon.ico',
 ];
 
-const OFFLINE_ROUTES = [
-    '/dashboard',
-    '/sales',
-    '/sales/create',
-    '/pos',
-    '/payments',
-    '/payments/create',
-    '/reports/account-ledger',
-    '/reports/party-ledger',
-];
-
-// 1. Install event: pre-cache static assets and essential offline routes
+// 1. Install event: pre-cache only lightweight static shell assets (never flood the server with heavy routes)
 self.addEventListener('install', (event) => {
     event.waitUntil(
         caches.open(CACHE_NAME).then(async (cache) => {
-            try {
-                await cache.addAll(STATIC_ASSETS);
-            } catch (err) {
-                console.warn('Service worker pre-caching non-fatal warning:', err);
-            }
-
-            // Pre-cache essential offline routes individually so failures don't abort install
-            for (const route of OFFLINE_ROUTES) {
+            for (const asset of STATIC_ASSETS) {
                 try {
-                    const res = await fetch(route);
-                    if (res && res.status === 200) {
-                        await cache.put(route, res);
+                    const res = await fetch(asset, { cache: 'no-store' });
+                    if (res && res.status === 200 && !res.redirected) {
+                        const resUrl = new URL(res.url);
+                        if (!resUrl.pathname.startsWith('/login')) {
+                            await cache.put(asset, res);
+                        }
                     }
-                } catch (e) {
-                    // Non-fatal if user is not yet logged in during worker install
+                } catch (err) {
+                    // Non-fatal warning
                 }
             }
         }).then(() => self.skipWaiting())
     );
 });
 
-// 2. Activate event: clean up outdated caches
+// 2. Activate event: purge all outdated caches and take control immediately
 self.addEventListener('activate', (event) => {
     event.waitUntil(
         caches.keys().then((keys) => {
@@ -57,22 +42,20 @@ self.addEventListener('activate', (event) => {
     );
 });
 
-// 3. Fetch event: Network-First with Cache Fallback for navigation and pages
+// 3. Fetch event
 self.addEventListener('fetch', (event) => {
     const request = event.request;
     const url = new URL(request.url);
 
-    // Only handle GET requests
+    // Only handle GET requests on same origin or http/https
     if (request.method !== 'GET') {
         return;
     }
-
-    // Only handle http and https schemes (skip chrome-extension, blob, etc.)
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         return;
     }
 
-    // Skip third-party trackers / analytics that might be blocked by adblockers
+    // Never intercept third-party analytics/trackers
     if (
         url.hostname.includes('cloudflareinsights.com') ||
         url.hostname.includes('google-analytics.com') ||
@@ -81,13 +64,57 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Do not cache API sync or ping endpoints
-    if (url.pathname.startsWith('/api/offline/')) {
+    // Never intercept auth, healthcheck, or offline API endpoints
+    if (
+        url.pathname.startsWith('/api/offline/') ||
+        url.pathname === '/up' ||
+        url.pathname === '/login' ||
+        url.pathname === '/logout' ||
+        url.pathname === '/register' ||
+        url.pathname.startsWith('/password')
+    ) {
         return;
     }
 
-    // Navigation requests (HTML pages)
+    // Navigation requests (HTML pages): Network-First, never cache redirects or /login
     if (request.mode === 'navigate' || request.destination === 'document') {
+        event.respondWith(
+            fetch(request)
+                .then((networkResponse) => {
+                    if (networkResponse && networkResponse.status === 200 && !networkResponse.redirected) {
+                        const resUrl = new URL(networkResponse.url);
+                        if (!resUrl.pathname.startsWith('/login')) {
+                            const copy = networkResponse.clone();
+                            caches.open(CACHE_NAME).then((cache) => {
+                                cache.put(request, copy).catch(() => {});
+                            });
+                        }
+                    }
+                    return networkResponse;
+                })
+                .catch(async () => {
+                    const cachedResponse = await caches.match(request);
+                    if (cachedResponse) {
+                        return cachedResponse;
+                    }
+
+                    const cleanMatch = await caches.match(url.pathname);
+                    if (cleanMatch) {
+                        return cleanMatch;
+                    }
+
+                    const offlineFallback = await caches.match('/offline');
+                    return offlineFallback || new Response('Offline - No connection available.', {
+                        status: 503,
+                        headers: { 'Content-Type': 'text/plain' }
+                    });
+                })
+        );
+        return;
+    }
+
+    // Unhashed local JS/CSS scripts (/js/*): Network-First so app updates always take effect immediately
+    if (url.origin === self.location.origin && url.pathname.startsWith('/js/')) {
         event.respondWith(
             fetch(request)
                 .then((networkResponse) => {
@@ -100,36 +127,20 @@ self.addEventListener('fetch', (event) => {
                     return networkResponse;
                 })
                 .catch(async () => {
-                    // Try to match specific requested route in cache
-                    const cachedResponse = await caches.match(request);
-                    if (cachedResponse) {
-                        return cachedResponse;
-                    }
-
-                    // Try clean pathname without query params
-                    const cleanMatch = await caches.match(url.pathname);
-                    if (cleanMatch) {
-                        return cleanMatch;
-                    }
-
-                    // Fallback to offline page
-                    const offlineFallback = await caches.match('/offline');
-                    return offlineFallback || new Response('Offline - No connection available.', {
-                        status: 503,
-                        headers: { 'Content-Type': 'text/plain' }
-                    });
+                    const cached = await caches.match(request);
+                    return cached || new Response('', { status: 408, statusText: 'Offline' });
                 })
         );
         return;
     }
 
-    // Static assets (CSS, JS, Fonts, Images): Stale-While-Revalidate
+    // Fingerprinted Vite assets (/build/*), fonts, images: Stale-While-Revalidate
     if (
-        request.destination === 'style' ||
-        request.destination === 'script' ||
+        url.pathname.startsWith('/build/') ||
         request.destination === 'font' ||
         request.destination === 'image' ||
-        url.pathname.startsWith('/build/')
+        request.destination === 'style' ||
+        request.destination === 'script'
     ) {
         event.respondWith(
             caches.match(request).then((cachedResponse) => {
@@ -154,5 +165,20 @@ self.addEventListener('fetch', (event) => {
             })
         );
         return;
+    }
+});
+
+// 4. Message listener: allow app logout to purge cached authenticated HTML pages
+self.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'CLEAR_PAGE_CACHE') {
+        caches.open(CACHE_NAME).then(async (cache) => {
+            const keys = await cache.keys();
+            for (const req of keys) {
+                const reqUrl = new URL(req.url);
+                if (!reqUrl.pathname.startsWith('/build/') && !STATIC_ASSETS.includes(reqUrl.pathname)) {
+                    await cache.delete(req);
+                }
+            }
+        });
     }
 });

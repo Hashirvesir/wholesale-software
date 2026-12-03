@@ -567,37 +567,39 @@
                     pendingCount: 0,
                     salesCount: 0,
                     paymentsCount: 0,
+                    salesList: [],
+                    paymentsList: [],
                     lastSync: null,
                     init() {
-                        if (window.OfflineSync) {
-                            this.isOnline = window.OfflineSync.isOnline;
-                            this.isSyncing = window.OfflineSync.isSyncing;
-                            this.pendingCount = window.OfflineSync.getPendingCount();
-                            this.salesCount = window.OfflineSync.salesQueue.length;
-                            this.paymentsCount = window.OfflineSync.paymentsQueue.length;
-                            this.lastSync = window.OfflineSync.lastSyncTime;
-                        }
-                        window.addEventListener('offline-status-changed', (e) => {
-                            this.isOnline = e.detail.isOnline;
-                            this.isSyncing = e.detail.isSyncing;
-                            this.pendingCount = e.detail.pendingCount;
-                            this.salesCount = e.detail.salesCount;
-                            this.paymentsCount = e.detail.paymentsCount;
-                            this.lastSync = e.detail.lastSyncTime;
-                        });
+                        const refresh = () => {
+                            if (window.OfflineSync) {
+                                this.isOnline = window.OfflineSync.isOnline;
+                                this.isSyncing = window.OfflineSync.isSyncing;
+                                this.pendingCount = window.OfflineSync.getPendingCount();
+                                this.salesCount = window.OfflineSync.salesQueue.length;
+                                this.paymentsCount = window.OfflineSync.paymentsQueue.length;
+                                this.salesList = [...window.OfflineSync.salesQueue];
+                                this.paymentsList = [...window.OfflineSync.paymentsQueue];
+                                this.lastSync = window.OfflineSync.lastSyncTime;
+                            }
+                        };
+                        refresh();
+                        window.addEventListener('offline-status-changed', refresh);
+                        window.addEventListener('offline-sync-completed', refresh);
                     },
                     syncNow() {
                         if (window.OfflineSync) {
-                            window.OfflineSync.checkConnection(true).then(() => {
-                                window.OfflineSync.syncAll();
-                            });
+                            window.OfflineSync.checkConnection(true);
                         }
                     },
-                    downloadCache() {
+                    async downloadCache() {
                         if (window.OfflineSync) {
-                            window.OfflineSync.fetchMasterData().then(() => {
+                            const ok = await window.OfflineSync.fetchMasterData(true);
+                            if (ok) {
                                 alert('Master data successfully cached for offline use!');
-                            });
+                            } else {
+                                alert('Could not update offline cache. Check your connection.');
+                            }
                         }
                     }
                 }" class="relative">
@@ -653,13 +655,13 @@
                             <div class="mb-3">
                                 <div class="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Queue Mein Pending Sales:</div>
                                 <div class="max-h-32 overflow-y-auto space-y-1.5 p-1.5 bg-amber-50/60 dark:bg-amber-950/40 rounded-xl border border-amber-200/80 dark:border-amber-800/80">
-                                    <template x-for="s in (window.OfflineSync ? window.OfflineSync.salesQueue : [])" :key="s.offline_id">
+                                    <template x-for="s in salesList" :key="s.offline_id">
                                         <div class="flex items-center justify-between text-[11px] p-1.5 bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 shadow-2xs">
                                             <div class="truncate mr-2">
                                                 <span class="font-bold text-gray-800 dark:text-gray-200" x-text="s.customer_name || s.party_name || 'Sale'"></span>
-                                                <div class="text-[10px] text-gray-500 font-mono" x-text="'Total: Rs ' + (s.total_amount || 0)"></div>
+                                                <div class="text-[10px] text-gray-500 font-mono" x-text="'Total: Rs ' + Number(s.total_amount || 0).toFixed(2)"></div>
                                             </div>
-                                            <button type="button" @click="if(confirm('Is offline sale ko cancel/delete karna chahte hain?')) { window.OfflineSync.deleteOfflineSale(s.offline_id); }"
+                                            <button type="button" @click="if(confirm('Are you sure you want to delete this queued offline sale?')) { window.OfflineSync.deleteOfflineSale(s.offline_id); }"
                                                 class="px-2 py-0.5 text-[10px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition">
                                                 Delete
                                             </button>
@@ -672,15 +674,15 @@
                         <!-- Pending Offline Payments List with Delete option -->
                         <template x-if="paymentsCount > 0">
                             <div class="mb-3">
-                                <div class="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Queue Mein Pending Payments:</div>
+                                <div class="text-[10px] font-bold text-gray-500 uppercase tracking-wider mb-1">Pending Offline Payments:</div>
                                 <div class="max-h-32 overflow-y-auto space-y-1.5 p-1.5 bg-purple-50/60 dark:bg-purple-950/40 rounded-xl border border-purple-200/80 dark:border-purple-800/80">
-                                    <template x-for="p in (window.OfflineSync ? window.OfflineSync.paymentsQueue : [])" :key="p.offline_id">
+                                    <template x-for="p in paymentsList" :key="p.offline_id">
                                         <div class="flex items-center justify-between text-[11px] p-1.5 bg-white dark:bg-gray-800 rounded-lg border border-gray-100 dark:border-gray-700 shadow-2xs">
                                             <div class="truncate mr-2">
                                                 <span class="font-bold text-gray-800 dark:text-gray-200" x-text="p.party_name || (p.is_direct_payment ? 'Direct Account' : 'Payment')"></span>
-                                                <div class="text-[10px] text-gray-500 font-mono" x-text="(p.payment_type || 'received').toUpperCase() + ': Rs ' + (p.amount || 0)"></div>
+                                                <div class="text-[10px] text-gray-500 font-mono" x-text="(p.payment_type || 'received').toUpperCase() + ': Rs ' + Number(p.amount || 0).toFixed(2)"></div>
                                             </div>
-                                            <button type="button" @click="if(confirm('Is offline payment ko cancel/delete karna chahte hain?')) { window.OfflineSync.deleteOfflinePayment(p.offline_id); }"
+                                            <button type="button" @click="if(confirm('Are you sure you want to delete this queued offline payment?')) { window.OfflineSync.deleteOfflinePayment(p.offline_id); }"
                                                 class="px-2 py-0.5 text-[10px] font-bold text-rose-600 hover:text-rose-700 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded transition">
                                                 Delete
                                             </button>
@@ -756,7 +758,7 @@
                         <form method="POST" action="{{ route('logout') }}">
                             @csrf
                             <x-dropdown-link :href="route('logout')"
-                                onclick="event.preventDefault(); this.closest('form').submit();"
+                                onclick="event.preventDefault(); if (window.OfflineSync) { window.OfflineSync.clearOfflineCacheOnLogout(); } this.closest('form').submit();"
                                 class="text-rose-600 dark:text-rose-400">
                                 {{ __('Log Out') }}
                             </x-dropdown-link>
@@ -1129,18 +1131,35 @@
 
             <!-- Mobile Offline Sync Status Bar -->
             @canany(['access offline mode', 'create sales', 'create pos sale', 'create payments'])
-            <div class="p-3 m-2 rounded-2xl bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-xs">
-                <div class="flex items-center justify-between">
-                    <div class="flex items-center gap-2">
-                        <span class="w-2 h-2 rounded-full"
-                            :class="navigator.onLine ? 'bg-emerald-500' : 'bg-red-500 animate-ping'"></span>
-                        <span class="font-bold text-gray-800 dark:text-gray-200 text-xs"
-                            x-text="navigator.onLine ? 'System Online' : 'Offline Mode (Local Storage)'"></span>
+            <div x-data="{
+                isOnline: navigator.onLine,
+                isSyncing: false,
+                pendingCount: 0,
+                init() {
+                    const sync = () => {
+                        if (window.OfflineSync) {
+                            this.isOnline = window.OfflineSync.isOnline;
+                            this.isSyncing = window.OfflineSync.isSyncing;
+                            this.pendingCount = window.OfflineSync.getPendingCount();
+                        }
+                    };
+                    sync();
+                    window.addEventListener('offline-status-changed', sync);
+                    window.addEventListener('offline-sync-completed', sync);
+                }
+            }" class="p-3 m-2 rounded-2xl bg-gray-50 dark:bg-gray-900 border border-gray-200 dark:border-gray-700 text-xs">
+                <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="w-2 h-2 rounded-full shrink-0"
+                            :class="isSyncing ? 'bg-blue-500 animate-ping' : (isOnline ? (pendingCount > 0 ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500') : 'bg-red-500 animate-ping')"></span>
+                        <span class="font-bold text-gray-800 dark:text-gray-200 text-xs truncate"
+                            x-text="isSyncing ? 'Synchronizing...' : (isOnline ? (pendingCount > 0 ? 'Online — ' + pendingCount + ' Pending' : 'System Online') : 'Offline Mode' + (pendingCount > 0 ? ' (' + pendingCount + ' Queued)' : ''))"></span>
                     </div>
-                    <button type="button" @click="if (window.OfflineSync) window.OfflineSync.syncAll();"
-                        class="px-3 py-1.5 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition shadow-xs flex items-center gap-1 cursor-pointer">
-                        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                        <span>Sync</span>
+                    <button type="button" @click="if (window.OfflineSync) window.OfflineSync.checkConnection(true);"
+                        :disabled="!isOnline || isSyncing || pendingCount === 0"
+                        class="px-3 py-1.5 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 rounded-xl transition shadow-xs flex items-center gap-1 cursor-pointer shrink-0">
+                        <svg class="w-3.5 h-3.5" :class="isSyncing ? 'animate-spin' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+                        <span x-text="isSyncing ? 'Syncing' : 'Sync'"></span>
                     </button>
                 </div>
             </div>
@@ -1161,7 +1180,7 @@
                 @endcanany
 
                 <!-- Authentication -->
-                <form method="POST" action="{{ route('logout') }}">
+                <form method="POST" action="{{ route('logout') }}" onsubmit="if (window.OfflineSync) { window.OfflineSync.clearOfflineCacheOnLogout(); }">
                     @csrf
                     <button type="submit"
                         class="w-full text-start px-3.5 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition flex items-center gap-2.5 cursor-pointer">

@@ -382,6 +382,46 @@
                     amount: false
                 },
 
+                init() {
+                    const syncFromMaster = (onlyIfOfflineOrEmpty = true) => {
+                        try {
+                            const isOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                            if (onlyIfOfflineOrEmpty && !isOffline && this.parties.length > 0 && this.accounts.length > 0) {
+                                return;
+                            }
+                            const raw = localStorage.getItem('invenco_offline_master_data');
+                            const master = raw ? JSON.parse(raw) : (window.OfflineSync?.masterData || null);
+                            if (master) {
+                                if (Array.isArray(master.parties) && master.parties.length > 0) {
+                                    this.parties = master.parties;
+                                } else if (Array.isArray(master.customers) && master.customers.length > 0) {
+                                    this.parties = master.customers.map(c => ({
+                                        id: c.id,
+                                        name: c.name,
+                                        type: c.type || 'customer',
+                                        balance: parseFloat(c.current_balance || 0)
+                                    }));
+                                }
+                                if (Array.isArray(master.payment_accounts) && master.payment_accounts.length > 0) {
+                                    this.accounts = master.payment_accounts.map(a => ({
+                                        id: a.id,
+                                        name: a.name,
+                                        type: a.type || 'Asset'
+                                    }));
+                                }
+                            }
+                        } catch (err) {}
+                    };
+
+                    syncFromMaster(true);
+                    window.addEventListener('offline-sync-completed', () => syncFromMaster(false));
+                    window.addEventListener('offline-status-changed', () => {
+                        if (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
+                            syncFromMaster(true);
+                        }
+                    });
+                },
+
                 toggleDirectPayment() {
                     if (this.isDirectPayment) {
                         this.party_id = '';
@@ -397,7 +437,7 @@
                 },
 
                 async fetchPendingInvoices() {
-                    if (!this.party_id) {
+                    if (!this.party_id || !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
                         this.pendingInvoices = [];
                         return;
                     }
@@ -504,7 +544,7 @@
                     this.highlightedAccountIndex = -1;
                 },
 
-                submitForm(e) {
+                async submitForm(e) {
                     if (this.submitting) return;
                     this.errors = {
                         party_id: !this.isDirectPayment && !this.party_id,
@@ -516,10 +556,31 @@
                         return;
                     }
 
+                    // Determine true connectivity (detect mid-session Wi-Fi drop before form POST)
+                    let isReallyOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                    if (!isReallyOffline) {
+                        try {
+                            const ctrl = new AbortController();
+                            const tId = setTimeout(() => ctrl.abort(), 2000);
+                            const pingRes = await fetch('/api/offline/ping?_t=' + Date.now(), {
+                                method: 'GET',
+                                cache: 'no-store',
+                                signal: ctrl.signal
+                            });
+                            clearTimeout(tId);
+                            if (!pingRes.ok && pingRes.status >= 500) {
+                                isReallyOffline = true;
+                            }
+                        } catch (pingErr) {
+                            isReallyOffline = true;
+                        }
+                    }
+
                     // Check if offline: Save payment in local offline queue
-                    if (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
+                    if (isReallyOffline) {
                         const offlinePayment = {
                             party_id: this.isDirectPayment ? null : this.party_id,
+                            party_name: this.isDirectPayment ? 'Direct Account' : (this.partySearch || 'Party'),
                             is_direct_payment: this.isDirectPayment ? 1 : 0,
                             warehouse_id: document.querySelector('select[name="warehouse_id"]')?.value || null,
                             from_account_id: this.from_account_id,
@@ -531,6 +592,9 @@
 
                         if (window.OfflineSync) {
                             window.OfflineSync.saveOfflinePayment(offlinePayment);
+                            if (!this.isDirectPayment && this.party_id && this.type === 'received') {
+                                window.OfflineSync.adjustLocalCustomerBalance(this.party_id, -(parseFloat(this.amount) || 0));
+                            }
                         }
 
                         if (confirm('Offline Mode: Payment saved to local queue! It will sync automatically when back online.\n\nClick OK to record another payment, or Cancel to go to Payments list.')) {

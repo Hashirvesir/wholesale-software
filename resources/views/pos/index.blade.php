@@ -985,6 +985,7 @@
                 customers: @json($customers),
                 products: @json($products),
                 categories: @json($categories),
+                warehouses: @json($warehouses),
                 paymentAccounts: @json($paymentAccounts),
                 hideZeroStock: {{ ($settings && $settings->hide_zero_stock_in_sale) ? 'true' : 'false' }},
                 hideNegativeStock: {{ ($settings && $settings->hide_negative_stock_in_sale) ? 'true' : 'false' }},
@@ -1858,6 +1859,7 @@
 
                     const payload = {
                         party_id: this.party_id,
+                        customer_name: this.customerSearch,
                         warehouse_id: this.warehouse_id,
                         salesman_id: this.salesman_id || null,
                         date: this.sale_date,
@@ -1869,6 +1871,7 @@
                         })),
                         payments: this.payments.filter(p => p.amount > 0),
                         discount_amount: this.discount_amount,
+                        total_amount: this.grandTotal(),
                         note: this.invoice_note
                     };
 
@@ -1918,9 +1921,17 @@
 
                 submitOfflineSale(payload, mode) {
                     try {
+                        const netTotal = this.grandTotal();
+                        const totalPaid = this.totalPaid();
+                        const billDue = Math.max(0, netTotal - totalPaid);
+                        const prevBal = (this.selectedCustomer && !this.isWalkIn())
+                            ? (parseFloat(this.selectedCustomer.current_balance) || 0)
+                            : 0;
+                        const totalDue = prevBal + billDue;
+
                         const offlineSale = window.OfflineSync ? window.OfflineSync.saveOfflineSale(payload) : null;
-                        
-                        // Deduct stock locally so cashier immediately sees updated stock and does not oversell
+
+                        // Deduct stock locally in POS state AND both localStorage caches (POS & masterData)
                         if (payload.items && Array.isArray(payload.items)) {
                             payload.items.forEach(item => {
                                 const prod = this.products.find(p => p.id == item.product_id);
@@ -1929,31 +1940,31 @@
                                     prod.warehouse_stocks[this.warehouse_id] = currStock - (parseFloat(item.qty) || 0);
                                 }
                             });
-                            try {
-                                localStorage.setItem('invenco_pos_cached_products', JSON.stringify(this.products));
-                            } catch(e){}
+                            if (window.OfflineSync) {
+                                window.OfflineSync.deductLocalStock(this.warehouse_id, payload.items);
+                            } else {
+                                try {
+                                    localStorage.setItem('invenco_pos_cached_products', JSON.stringify(this.products));
+                                } catch(e){}
+                            }
                         }
 
-                        // Update local customer balance if on credit
-                        if (this.selectedCustomer && !this.isWalkIn()) {
-                            const netTotal = this.grandTotal();
-                            const totalPaid = this.totalPaid();
-                            const unpaid = Math.max(0, netTotal - totalPaid);
-                            this.selectedCustomer.current_balance = (parseFloat(this.selectedCustomer.current_balance) || 0) + unpaid;
-                            try {
-                                localStorage.setItem('invenco_pos_cached_customers', JSON.stringify(this.customers));
-                            } catch(e){}
+                        // Update local customer balance if on credit (both POS state & masterData)
+                        if (this.selectedCustomer && !this.isWalkIn() && billDue > 0) {
+                            this.selectedCustomer.current_balance = prevBal + billDue;
+                            if (window.OfflineSync) {
+                                window.OfflineSync.adjustLocalCustomerBalance(this.selectedCustomer.id, billDue);
+                            } else {
+                                try {
+                                    localStorage.setItem('invenco_pos_cached_customers', JSON.stringify(this.customers));
+                                } catch(e){}
+                            }
                         }
 
                         let offWaUrl = '';
                         if (this.selectedCustomer && this.selectedCustomer.phone) {
                             let cleanPhone = (this.selectedCustomer.phone || '').replace(/\D/g, '');
                             if (cleanPhone.startsWith('0')) cleanPhone = '92' + cleanPhone.substring(1);
-                            const netTotal = this.grandTotal();
-                            const totalPaid = this.totalPaid();
-                            const billDue = Math.max(0, netTotal - totalPaid);
-                            const prevBal = parseFloat(this.selectedCustomer.current_balance) || 0;
-                            const totalDue = prevBal + billDue;
                             const offMsg = `Assalam-o-Alaikum ${this.selectedCustomer.name},\nInvoice #${offlineSale ? offlineSale.offline_id : 'OFFLINE'}\nTotal Bill: ${this.currency} ${netTotal.toFixed(2)}\nPaid: ${this.currency} ${totalPaid.toFixed(2)}\nBill Due: ${this.currency} ${billDue.toFixed(2)}\nTotal Due (Kul Baaqi): ${this.currency} ${totalDue.toFixed(2)}\n\nShukriya!\nInvenco Wholesaler`;
                             offWaUrl = `https://wa.me/${cleanPhone}?text=` + encodeURIComponent(offMsg);
                         }
@@ -1965,7 +1976,12 @@
                             whatsapp_url: offWaUrl,
                             sale: {
                                 id: offlineSale ? offlineSale.offline_id : 'OFFLINE-' + Date.now(),
-                                total_amount: this.grandTotal(),
+                                warehouse_id: this.warehouse_id,
+                                subtotal: this.subtotal(),
+                                discount_amount: parseFloat(this.discount_amount) || 0,
+                                total_amount: netTotal,
+                                paid_amount: totalPaid,
+                                balance_due: billDue,
                                 date: this.sale_date,
                                 party: { name: this.customerSearch },
                                 items: JSON.parse(JSON.stringify(this.items))
@@ -2020,10 +2036,30 @@
                             <hr/>
                             <table>${itemsHtml}</table>
                             <hr/>
+                            ${parseFloat(sale.discount_amount || 0) > 0 ? `
+                                <div style="display:flex; justify-content:space-between;">
+                                    <span>Subtotal:</span>
+                                    <span>${this.currency} ${parseFloat(sale.subtotal || sale.total_amount).toFixed(2)}</span>
+                                </div>
+                                <div style="display:flex; justify-content:space-between;">
+                                    <span>Discount:</span>
+                                    <span>- ${this.currency} ${parseFloat(sale.discount_amount).toFixed(2)}</span>
+                                </div>
+                            ` : ''}
                             <div style="display:flex; justify-content:space-between;" class="bold">
                                 <span>TOTAL:</span>
-                                <span>Rs ${parseFloat(sale.total_amount).toFixed(2)}</span>
+                                <span>${this.currency} ${parseFloat(sale.total_amount).toFixed(2)}</span>
                             </div>
+                            <div style="display:flex; justify-content:space-between;">
+                                <span>Paid:</span>
+                                <span>${this.currency} ${parseFloat(sale.paid_amount || 0).toFixed(2)}</span>
+                            </div>
+                            ${parseFloat(sale.balance_due || 0) > 0 ? `
+                                <div style="display:flex; justify-content:space-between;" class="bold">
+                                    <span>Balance Due:</span>
+                                    <span>${this.currency} ${parseFloat(sale.balance_due).toFixed(2)}</span>
+                                </div>
+                            ` : ''}
                             <hr/>
                             <div class="center" style="font-size: 10px; margin-top: 10px;">
                                 *** Saved Offline in Local Queue ***<br/>

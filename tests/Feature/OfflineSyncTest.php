@@ -118,6 +118,7 @@ class OfflineSyncTest extends TestCase
         $response->assertOk();
         $response->assertJsonStructure([
             'customers',
+            'parties',
             'products',
             'warehouses',
             'payment_accounts',
@@ -128,6 +129,7 @@ class OfflineSyncTest extends TestCase
 
         $data = $response->json();
         $this->assertNotEmpty($data['customers']);
+        $this->assertNotEmpty($data['parties']);
         $this->assertNotEmpty($data['products']);
         $this->assertEquals('Notebook Premium', $data['products'][0]['name']);
         $this->assertEquals(500.00, $data['products'][0]['sale_price']);
@@ -184,11 +186,11 @@ class OfflineSyncTest extends TestCase
             ->first();
         $this->assertEquals(40, $stock->qty);
 
-        // Check Ledger Entries (Customer Debit, Sales Revenue Credit, Cash Debit, AR Credit)
+        // Check Ledger Entries (Customer Debit, Sales Credit, COGS Debit, Inventory Credit, Cash Debit, AR Credit)
         $entries = LedgerEntry::where('reference_type', 'sale')
             ->where('reference_id', $sale->id)
             ->get();
-        $this->assertCount(4, $entries);
+        $this->assertCount(6, $entries);
     }
 
     public function test_sync_endpoint_successfully_creates_offline_payment(): void
@@ -319,5 +321,72 @@ class OfflineSyncTest extends TestCase
         $response->assertOk();
         $response->assertSee('You are Currently Offline');
         $response->assertSee('POS Counter');
+    }
+
+    public function test_sync_enforces_user_warehouse_and_valid_salesman_and_invalidates_cache(): void
+    {
+        // Warm cache first
+        $this->actingAs($this->user)->getJson(route('offline.master-data'))->assertOk();
+        $this->assertTrue(\Illuminate\Support\Facades\Cache::has('offline_master_data_payload'));
+
+        $lockedWarehouse = Warehouse::create(['name' => 'Branch B', 'status' => true]);
+        $this->user->update(['warehouse_id' => $lockedWarehouse->id]);
+        Stock::updateOrCreate(
+            ['product_id' => $this->product->id, 'warehouse_id' => $lockedWarehouse->id],
+            ['qty' => 25, 'avg_cost' => 350]
+        );
+
+        $offlineSaleId = 'OFFLINE-SALE-LOCK-1';
+        $offlinePayId = 'OFFLINE-PAY-LOCK-1';
+
+        $response = $this->actingAs($this->user)->postJson(route('offline.sync'), [
+            'customers' => [
+                [
+                    'offline_id' => 'OFFLINE-CUST-LOCK-1',
+                    'name' => 'New Offline Customer',
+                    'phone' => '03009998887',
+                ],
+            ],
+            'sales' => [
+                [
+                    'offline_id' => $offlineSaleId,
+                    'party_id' => 'OFFLINE-CUST-LOCK-1',
+                    'warehouse_id' => $this->warehouse->id, // Attempt to use another warehouse
+                    'salesman_id' => 999999, // Invalid salesman ID should gracefully fall back to null/party salesman
+                    'date' => now()->toDateString(),
+                    'items' => [
+                        ['product_id' => $this->product->id, 'qty' => 2, 'price' => 500.00],
+                    ],
+                ],
+            ],
+            'payments' => [
+                [
+                    'offline_id' => $offlinePayId,
+                    'party_id' => 'OFFLINE-CUST-LOCK-1',
+                    'warehouse_id' => $this->warehouse->id,
+                    'from_account_id' => $this->cashAccount->id,
+                    'amount' => 300.00,
+                    'payment_type' => 'received',
+                    'date' => now()->toDateString(),
+                ],
+            ],
+        ]);
+
+        $response->assertOk();
+        $response->assertJson(['success' => true]);
+
+        $sale = Sale::where('offline_id', $offlineSaleId)->firstOrFail();
+        $payment = Payment::where('offline_id', $offlinePayId)->firstOrFail();
+
+        // Warehouse lock enforced on both sale & payment
+        $this->assertEquals($lockedWarehouse->id, $sale->warehouse_id);
+        $this->assertEquals($lockedWarehouse->id, $payment->warehouse_id);
+
+        // Salesman ID did not copy user ID or throw FK violation
+        $this->assertNull($sale->salesman_id);
+        $this->assertNull($payment->salesman_id);
+
+        // Master data cache must be invalidated by sync
+        $this->assertFalse(\Illuminate\Support\Facades\Cache::has('offline_master_data_payload'));
     }
 }

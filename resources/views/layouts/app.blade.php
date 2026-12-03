@@ -23,8 +23,8 @@
 
     <!-- Scripts -->
     @vite(['resources/css/app.css', 'resources/js/app.js'])
-    <script src="/js/offline-sync.js"></script>
-    <script src="/js/keyboard-nav.js" defer></script>
+    <script src="/js/offline-sync.js?v={{ filemtime(public_path('js/offline-sync.js')) }}"></script>
+    <script src="/js/keyboard-nav.js?v={{ filemtime(public_path('js/keyboard-nav.js')) }}" defer></script>
     <style>
         [x-cloak] {
             display: none !important;

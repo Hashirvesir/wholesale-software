@@ -54,12 +54,14 @@
         }
 
         init() {
-            // 1. Register Service Worker
+            // 1. Register Service Worker & immediately check for updates
             if ('serviceWorker' in navigator) {
                 window.addEventListener('load', () => {
                     navigator.serviceWorker.register('/sw.js')
                         .then((reg) => {
-                            // Service worker registered
+                            if (reg && typeof reg.update === 'function') {
+                                reg.update().catch(() => {});
+                            }
                         })
                         .catch((err) => {
                             console.warn('Service worker registration failed:', err);
@@ -81,28 +83,84 @@
                 this.dispatchStatusEvent();
             });
 
+            // Handle Back/Forward Cache (bfcache) restoration so stale offline state isn't preserved
+            window.addEventListener('pageshow', (e) => {
+                if (e.persisted && navigator.onLine) {
+                    this.isOnline = true;
+                    this.dispatchStatusEvent();
+                    this.checkConnection(false);
+                }
+            });
+
             // Focus & Visibility listeners: auto-reconnect when user returns to window/tab
             window.addEventListener('focus', () => {
                 if (navigator.onLine) {
-                    this.checkConnection(true);
+                    this.checkConnection(this.getPendingCount() > 0);
                 }
             });
 
             document.addEventListener('visibilitychange', () => {
                 if (document.visibilityState === 'visible' && navigator.onLine) {
-                    this.checkConnection(true);
+                    this.checkConnection(this.getPendingCount() > 0);
                 }
             });
 
-            // 3. Periodic real ping check (every 45s)
-            this.checkConnection(false);
-            this.pingTimer = setInterval(() => {
-                this.checkConnection(false);
-            }, 45000);
+            // 3. Defer initial ping until page load completes so it never competes with page assets
+            const startConnectivityMonitor = () => {
+                setTimeout(() => this.checkConnection(false), 1200);
+                // Periodic adaptive check: 10s if stuck offline while browser is online, else 45s
+                this.scheduleNextPing();
+            };
+
+            if (document.readyState === 'complete') {
+                startConnectivityMonitor();
+            } else {
+                window.addEventListener('load', startConnectivityMonitor, { once: true });
+            }
 
             // 4. Initial Master Data sync ONLY if online and master data is not yet cached or stale (> 20 mins)
             if (this.isOnline && this.shouldFetchMasterData()) {
                 setTimeout(() => this.fetchMasterData(), 4000);
+            }
+        }
+
+        scheduleNextPing() {
+            if (this.pingTimer) clearTimeout(this.pingTimer);
+            const delay = (!this.isOnline && navigator.onLine) ? 10000 : 45000;
+            this.pingTimer = setTimeout(async () => {
+                await this.checkConnection(false);
+                this.scheduleNextPing();
+            }, delay);
+        }
+
+        async pingServerOnce() {
+            try {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 8000);
+                const res = await fetch('/api/offline/ping?_t=' + Date.now(), {
+                    method: 'GET',
+                    headers: { 'Accept': 'application/json' },
+                    cache: 'no-store',
+                    signal: controller.signal
+                });
+                clearTimeout(timeoutId);
+                if (res.ok || (res.status >= 200 && res.status < 500)) {
+                    return true;
+                }
+            } catch (e) {}
+
+            try {
+                const fallbackController = new AbortController();
+                const fbTimeout = setTimeout(() => fallbackController.abort(), 6000);
+                const fbRes = await fetch('/up?_t=' + Date.now(), {
+                    method: 'GET',
+                    cache: 'no-store',
+                    signal: fallbackController.signal
+                });
+                clearTimeout(fbTimeout);
+                return fbRes.ok || (fbRes.status >= 200 && fbRes.status < 500);
+            } catch (fbErr) {
+                return false;
             }
         }
 
@@ -116,39 +174,26 @@
                 return false;
             }
 
+            if (this.isCheckingConnection) {
+                return this.isOnline;
+            }
+            this.isCheckingConnection = true;
+
             const wasOffline = !this.isOnline;
             let reachedServer = false;
 
             try {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 6000);
+                reachedServer = await this.pingServerOnce();
 
-                const res = await fetch('/api/offline/ping?_t=' + Date.now(), {
-                    method: 'GET',
-                    headers: { 'Accept': 'application/json' },
-                    cache: 'no-store',
-                    signal: controller.signal
-                });
-                clearTimeout(timeoutId);
-
-                // Any HTTP response (200-499) means connection to the server is active
-                reachedServer = res.ok || (res.status >= 200 && res.status < 500);
-            } catch (e) {
-                // If primary ping fails (e.g. timeout on slow network reconnect),
-                // attempt lightweight fallback ping to /up healthcheck
-                try {
-                    const fallbackController = new AbortController();
-                    const fbTimeout = setTimeout(() => fallbackController.abort(), 4000);
-                    const fbRes = await fetch('/up?_t=' + Date.now(), {
-                        method: 'GET',
-                        cache: 'no-store',
-                        signal: fallbackController.signal
-                    });
-                    clearTimeout(fbTimeout);
-                    reachedServer = fbRes.ok || (fbRes.status >= 200 && fbRes.status < 500);
-                } catch (fbErr) {
-                    reachedServer = false;
+                // Retry once after a short pause before ever flipping a live browser to false offline
+                if (!reachedServer && navigator.onLine) {
+                    await new Promise((r) => setTimeout(r, 1200));
+                    if (navigator.onLine) {
+                        reachedServer = await this.pingServerOnce();
+                    }
                 }
+            } finally {
+                this.isCheckingConnection = false;
             }
 
             this.isOnline = reachedServer;
@@ -194,9 +239,11 @@
             this.isFetchingMasterData = true;
 
             try {
-                const res = await fetch('/api/offline/master-data', {
+                const url = force ? ('/api/offline/master-data?_t=' + Date.now()) : '/api/offline/master-data';
+                const res = await fetch(url, {
                     headers: { 'Accept': 'application/json' },
-                    credentials: 'same-origin'
+                    credentials: 'same-origin',
+                    cache: force ? 'no-store' : 'default'
                 });
 
                 if (res.ok) {
@@ -215,6 +262,116 @@
                 this.isFetchingMasterData = false;
             }
             return false;
+        }
+
+        /**
+         * Deduct sold quantities from cached localStorage master & POS product caches.
+         */
+        deductLocalStock(warehouseId, items) {
+            if (!Array.isArray(items) || items.length === 0) return;
+
+            const applyToList = (list) => {
+                if (!Array.isArray(list)) return false;
+                let changed = false;
+                items.forEach((item) => {
+                    const qty = parseFloat(item.qty) || 0;
+                    if (qty <= 0) return;
+                    const prod = list.find((p) => p.id == item.product_id);
+                    if (prod) {
+                        if (prod.warehouse_stocks && warehouseId) {
+                            const curr = parseFloat(prod.warehouse_stocks[warehouseId]) || 0;
+                            prod.warehouse_stocks[warehouseId] = curr - qty;
+                        }
+                        if (typeof prod.current_stock !== 'undefined') {
+                            prod.current_stock = (parseFloat(prod.current_stock) || 0) - qty;
+                        }
+                        changed = true;
+                    }
+                });
+                return changed;
+            };
+
+            if (this.masterData && applyToList(this.masterData.products)) {
+                try {
+                    localStorage.setItem(STORAGE_KEY_MASTER, JSON.stringify(this.masterData));
+                } catch (e) {}
+            }
+
+            try {
+                const posProdsRaw = localStorage.getItem('invenco_pos_cached_products');
+                if (posProdsRaw) {
+                    const posProds = JSON.parse(posProdsRaw);
+                    if (applyToList(posProds)) {
+                        localStorage.setItem('invenco_pos_cached_products', JSON.stringify(posProds));
+                    }
+                }
+            } catch (e) {}
+        }
+
+        /**
+         * Adjust customer/party balance in cached localStorage master & POS caches.
+         */
+        adjustLocalCustomerBalance(partyId, delta) {
+            const numericDelta = parseFloat(delta) || 0;
+            if (!partyId || numericDelta === 0) return;
+
+            const applyCust = (list) => {
+                if (!Array.isArray(list)) return false;
+                const c = list.find((item) => item.id == partyId);
+                if (c) {
+                    c.current_balance = (parseFloat(c.current_balance) || 0) + numericDelta;
+                    return true;
+                }
+                return false;
+            };
+
+            const applyParty = (list) => {
+                if (!Array.isArray(list)) return false;
+                const p = list.find((item) => item.id == partyId);
+                if (p) {
+                    p.balance = (parseFloat(p.balance) || 0) + numericDelta;
+                    return true;
+                }
+                return false;
+            };
+
+            if (this.masterData) {
+                const cChanged = applyCust(this.masterData.customers);
+                const pChanged = applyParty(this.masterData.parties);
+                if (cChanged || pChanged) {
+                    try {
+                        localStorage.setItem(STORAGE_KEY_MASTER, JSON.stringify(this.masterData));
+                    } catch (e) {}
+                }
+            }
+
+            try {
+                const posCustRaw = localStorage.getItem('invenco_pos_cached_customers');
+                if (posCustRaw) {
+                    const posCust = JSON.parse(posCustRaw);
+                    if (applyCust(posCust)) {
+                        localStorage.setItem('invenco_pos_cached_customers', JSON.stringify(posCust));
+                    }
+                }
+            } catch (e) {}
+        }
+
+        /**
+         * Purge user-specific cached pages & master data on logout while preserving pending offline queues.
+         */
+        clearOfflineCacheOnLogout() {
+            try {
+                localStorage.removeItem(STORAGE_KEY_MASTER);
+                localStorage.removeItem(STORAGE_KEY_LAST_SYNC);
+                localStorage.removeItem('invenco_offline_last_sync_timestamp');
+                localStorage.removeItem('invenco_pos_cached_products');
+                localStorage.removeItem('invenco_pos_cached_customers');
+                localStorage.removeItem('invenco_cached_quick_stats');
+            } catch (e) {}
+
+            if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+                navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_PAGE_CACHE' });
+            }
         }
 
         /**
@@ -284,13 +441,34 @@
             this.customersQueue.push(enriched);
             this.saveQueue(STORAGE_KEY_CUSTOMERS, this.customersQueue);
 
-            // Also dynamically append to cached masterData.customers if available
-            if (this.masterData && Array.isArray(this.masterData.customers)) {
-                this.masterData.customers.unshift(enriched);
+            // Also dynamically append to cached masterData (customers & parties) and POS cache if available
+            if (this.masterData) {
+                if (Array.isArray(this.masterData.customers)) {
+                    this.masterData.customers.unshift(enriched);
+                }
+                if (Array.isArray(this.masterData.parties)) {
+                    this.masterData.parties.unshift({
+                        id: offlineId,
+                        name: enriched.name,
+                        type: 'customer',
+                        balance: enriched.current_balance
+                    });
+                }
                 try {
                     localStorage.setItem(STORAGE_KEY_MASTER, JSON.stringify(this.masterData));
                 } catch(e){}
             }
+
+            try {
+                const posCustRaw = localStorage.getItem('invenco_pos_cached_customers');
+                if (posCustRaw) {
+                    const posCust = JSON.parse(posCustRaw);
+                    if (Array.isArray(posCust)) {
+                        posCust.unshift(enriched);
+                        localStorage.setItem('invenco_pos_cached_customers', JSON.stringify(posCust));
+                    }
+                }
+            } catch(e){}
 
             this.showSyncToast(`Customer "${enriched.name}" offline save ho gaya! Online aane par sync ho jayega.`);
 
@@ -376,17 +554,28 @@
                         this.customersQueue = this.customersQueue.filter(c => !syncedCustIds.has(c.offline_id));
                         this.saveQueue(STORAGE_KEY_CUSTOMERS, this.customersQueue);
 
-                        // If any offline sales were tied to an offline customer ID, update party_id to real server_id
+                        // Remap offline customer IDs to real server_id across BOTH salesQueue and paymentsQueue
                         result.synced_customers.forEach(sc => {
-                            let updated = false;
+                            let salesUpdated = false;
                             this.salesQueue.forEach(s => {
                                 if (s.party_id === sc.offline_id) {
                                     s.party_id = sc.server_id;
-                                    updated = true;
+                                    salesUpdated = true;
                                 }
                             });
-                            if (updated) {
+                            if (salesUpdated) {
                                 this.saveQueue(STORAGE_KEY_SALES, this.salesQueue);
+                            }
+
+                            let paymentsUpdated = false;
+                            this.paymentsQueue.forEach(p => {
+                                if (p.party_id === sc.offline_id) {
+                                    p.party_id = sc.server_id;
+                                    paymentsUpdated = true;
+                                }
+                            });
+                            if (paymentsUpdated) {
+                                this.saveQueue(STORAGE_KEY_PAYMENTS, this.paymentsQueue);
                             }
                         });
                     }
@@ -415,8 +604,8 @@
 
                     if (totalSynced > 0) {
                         this.showSyncToast(`Synced ${totalSynced} offline transaction(s) to server successfully!`);
-                        // Refresh cached master data
-                        this.fetchMasterData();
+                        // Force refresh cached master data so stock and balances are immediately up to date
+                        await this.fetchMasterData(true);
                     }
 
                     // Check if server reported errors on any items
@@ -434,6 +623,10 @@
                     this.lastErrorTimestamp = Date.now();
                     if (res.status === 401) {
                         this.showSyncErrorToast('Session expired. Please log in again to sync offline data.');
+                    } else if (res.status === 419) {
+                        this.showSyncErrorToast('Security token expired (419). Please reload the page to sync offline data.');
+                    } else {
+                        this.showSyncErrorToast(`Sync failed (HTTP ${res.status}). Please retry shortly.`);
                     }
                 }
             } catch (err) {
