@@ -6,6 +6,7 @@
         warehouses: {{ Js::from($warehouses) }},
         existingSkus: {{ Js::from($existingSkus ?? []) }},
         existingBarcodes: {{ Js::from($existingBarcodes ?? []) }},
+        oldRows: {{ Js::from(old('rows', [])) }},
         defaultCategory: '{{ $categories->first()->id ?? '' }}',
         defaultBrand: '{{ $brands->first()->id ?? '' }}',
         defaultUnit: '{{ $units->first()->id ?? '' }}',
@@ -523,9 +524,17 @@
                 },
 
                 init() {
-                    // Populate initial 8 empty rows
-                    for (let i = 0; i < 8; i++) {
-                        this.addRow(false);
+                    if (Array.isArray(config.oldRows) && config.oldRows.length > 0) {
+                        config.oldRows.forEach(oldRow => {
+                            const r = this.createRowObject();
+                            Object.assign(r, oldRow);
+                            this.rows.push(r);
+                        });
+                    } else {
+                        // Populate initial 8 empty rows
+                        for (let i = 0; i < 8; i++) {
+                            this.addRow(false);
+                        }
                     }
                     this.$nextTick(() => {
                         this.focusCell(0, 0);
@@ -1010,14 +1019,24 @@
                         seen.add(sku);
                     }
 
-                    // Check for missing Sale Prices
-                    const missingPrice = validRows.some(r => !r.sale_price || parseFloat(r.sale_price) < 0);
-                    if (missingPrice) {
-                        alert('Please provide a valid Sale Price for all entered products.');
-                        return;
+                    // Default blank prices to 0, allow 0, 1, or any non-negative price
+                    for (const r of validRows) {
+                        const raw = (r.sale_price === null || r.sale_price === undefined) ? '' : String(r.sale_price).trim();
+                        if (raw === '') {
+                            r.sale_price = '0';
+                        } else {
+                            const parsed = parseFloat(raw);
+                            if (isNaN(parsed) || parsed < 0) {
+                                alert(`Please provide a valid non-negative Sale Price for "${r.name}".`);
+                                return;
+                            }
+                        }
                     }
 
-                    document.getElementById('bulkForm').submit();
+                    // Wait for Alpine to flush any auto-generated SKUs and defaulted 0 prices into the DOM before submitting
+                    this.$nextTick(() => {
+                        document.getElementById('bulkForm').submit();
+                    });
                 }
             };
         }

@@ -227,4 +227,45 @@ class ProductOpeningStockTest extends TestCase
         $this->assertDatabaseMissing('products', ['name' => 'Duplicate A']);
         $this->assertDatabaseMissing('products', ['name' => 'Duplicate B']);
     }
+
+    public function test_bulk_create_allows_zero_one_and_blank_sale_prices(): void
+    {
+        $payload = [
+            'rows' => [
+                [
+                    'name' => 'Free Sample Product',
+                    'sku' => 'PRICE-ZERO-01',
+                    'category_id' => $this->category->id,
+                    'brand_id' => $this->brand->id,
+                    'unit_id' => $this->unit->id,
+                    'sale_price' => '0',
+                ],
+                [
+                    'name' => 'One Rupee Product',
+                    'sku' => 'PRICE-ONE-02',
+                    'category_id' => $this->category->id,
+                    'brand_id' => $this->brand->id,
+                    'unit_id' => $this->unit->id,
+                    'sale_price' => '1',
+                ],
+                [
+                    'name' => 'Blank Price Product',
+                    'sku' => 'PRICE-BLANK-03',
+                    'category_id' => $this->category->id,
+                    'brand_id' => $this->brand->id,
+                    'unit_id' => $this->unit->id,
+                    'sale_price' => '',
+                ],
+            ]
+        ];
+
+        $response = $this->actingAs($this->user)->post(route('products.bulk-store'), $payload);
+
+        $response->assertRedirect(route('products.index'));
+        $response->assertSessionHas('success');
+
+        $this->assertDatabaseHas('products', ['sku' => 'PRICE-ZERO-01', 'sale_price' => 0.00]);
+        $this->assertDatabaseHas('products', ['sku' => 'PRICE-ONE-02', 'sale_price' => 1.00]);
+        $this->assertDatabaseHas('products', ['sku' => 'PRICE-BLANK-03', 'sale_price' => 0.00]);
+    }
 }

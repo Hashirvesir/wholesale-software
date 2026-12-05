@@ -174,8 +174,8 @@ class ProductController extends Controller implements HasMiddleware
             if (empty($unitId)) {
                 $errors[] = "Row #{$rowNum} ('{$name}'): Unit is required.";
             }
-            if ($salePrice === null || $salePrice === '' || !is_numeric($salePrice) || (float)$salePrice < 0) {
-                $errors[] = "Row #{$rowNum} ('{$name}'): Valid Sale Price is required.";
+            if ($salePrice !== null && $salePrice !== '' && (!is_numeric($salePrice) || (float)$salePrice < 0)) {
+                $errors[] = "Row #{$rowNum} ('{$name}'): Sale Price cannot be negative.";
             }
         }
 
@@ -213,7 +213,8 @@ class ProductController extends Controller implements HasMiddleware
             foreach ($validRows as $row) {
                 $sku = trim($row['sku']);
                 $barcode = !empty(trim($row['barcode'] ?? '')) ? trim($row['barcode']) : null;
-                $salePrice = (float)($row['sale_price'] ?? 0);
+                $rawSalePrice = $row['sale_price'] ?? '';
+                $salePrice = ($rawSalePrice === '' || $rawSalePrice === null || !is_numeric($rawSalePrice)) ? 0.0 : (float)$rawSalePrice;
                 $wholesalePrice = isset($row['wholesale_price']) && is_numeric($row['wholesale_price']) && (float)$row['wholesale_price'] > 0
                     ? (float)$row['wholesale_price']
                     : $salePrice;
