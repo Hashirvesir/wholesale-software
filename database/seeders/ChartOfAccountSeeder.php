@@ -23,7 +23,10 @@ class ChartOfAccountSeeder extends Seeder
         ];
 
         foreach ($accounts as $account) {
-            ChartOfAccount::firstOrCreate(['name' => $account['name']], $account);
+            ChartOfAccount::firstOrCreate(
+                ['name' => $account['name']],
+                array_merge($account, ['status' => true])
+            );
         }
     }
 }

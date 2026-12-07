@@ -15,9 +15,14 @@ class ChartOfAccount extends Model
         'status'
     ];
 
+    protected $attributes = [
+        'status' => true,
+    ];
+
     protected static function booted()
     {
         static::saved(function ($account) {
+            $isActive = (bool) ($account->status ?? true);
             if ($account->type === 'Expense' && !in_array($account->name, ['Purchase', 'COGS'])) {
                 $category = ExpenseCategory::where('account_id', $account->id)->first();
                 if (!$category) {
@@ -28,13 +33,13 @@ class ChartOfAccount extends Model
                     $category->update([
                         'name' => $account->name,
                         'account_id' => $account->id,
-                        'status' => $account->status,
+                        'status' => $isActive,
                     ]);
                 } else {
                     ExpenseCategory::create([
                         'name' => $account->name,
                         'account_id' => $account->id,
-                        'status' => $account->status,
+                        'status' => $isActive,
                         'description' => 'Auto-synced from Chart of Accounts',
                     ]);
                 }
