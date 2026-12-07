@@ -108,4 +108,53 @@ class PaymentAllocationTest extends TestCase
             'payment_id' => $payment->id,
         ]);
     }
+
+    public function test_payment_store_does_not_assign_auth_user_id_as_salesman_id(): void
+    {
+        $permCreate = Permission::firstOrCreate(['name' => 'create payments', 'guard_name' => 'web']);
+        $permView = Permission::firstOrCreate(['name' => 'view payments', 'guard_name' => 'web']);
+
+        // Simulate user #5 with no salesmen row having id=5
+        $user = User::factory()->create(['id' => 5]);
+        $user->givePermissionTo([$permCreate, $permView]);
+        $this->actingAs($user);
+
+        $party = Party::create([
+            'name' => 'Walk Customer Two',
+            'phone' => '03009998877',
+            'type' => 'customer',
+            'status' => true,
+        ]);
+        $cashAccount = ChartOfAccount::create([
+            'name' => 'Cash Register',
+            'type' => 'Asset',
+            'opening_balance' => 0,
+            'balance_type' => 'debit',
+            'status' => 1,
+        ]);
+        ChartOfAccount::create([
+            'name' => 'Accounts Receivable',
+            'type' => 'Asset',
+            'opening_balance' => 0,
+            'balance_type' => 'debit',
+            'status' => 1,
+        ]);
+        $warehouse = Warehouse::create([
+            'name' => 'Shop Two',
+            'status' => true,
+        ]);
+
+        $response = $this->post(route('payments.store'), [
+            'party_id' => $party->id,
+            'warehouse_id' => $warehouse->id,
+            'from_account_id' => $cashAccount->id,
+            'amount' => 1000,
+            'payment_type' => 'received',
+            'date' => now()->toDateString(),
+        ]);
+
+        $response->assertRedirect();
+        $created = Payment::latest()->firstOrFail();
+        $this->assertNull($created->salesman_id);
+    }
 }

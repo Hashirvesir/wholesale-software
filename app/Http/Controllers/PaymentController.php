@@ -177,7 +177,7 @@ class PaymentController extends Controller implements HasMiddleware
             ->get();
         $warehouses = \App\Models\Warehouse::where('status', true)->get();
         $settings = \App\Models\Setting::first();
-        $salesmen = \App\Models\User::all();
+        $salesmen = \App\Models\Salesman::where('status', true)->orderBy('name')->get();
         
         return view('payments.create', compact('parties', 'accounts', 'warehouses', 'settings', 'salesmen'));
     }
@@ -189,6 +189,7 @@ class PaymentController extends Controller implements HasMiddleware
         $request->validate([
             'party_id' => $isDirect ? 'nullable' : 'required|exists:parties,id',
             'warehouse_id' => 'nullable|exists:warehouses,id',
+            'salesman_id' => 'nullable|exists:salesmen,id',
             'from_account_id' => 'required|exists:chart_of_accounts,id',
             'amount' => 'required|numeric|min:0.01',
             'payment_type' => 'required|in:received,paid',
@@ -205,10 +206,14 @@ class PaymentController extends Controller implements HasMiddleware
         $payment = DB::transaction(function () use ($request, $isDirect) {
             $settings = \App\Models\Setting::first();
             $warehouseId = $request->warehouse_id ?: ($settings->shop_warehouse_id ?? \App\Models\Warehouse::first()->id ?? 1);
+            $party = !$isDirect ? Party::findOrFail($request->party_id) : null;
 
             $paymentData = $request->all();
             $paymentData['warehouse_id'] = $warehouseId;
-            $paymentData['salesman_id'] = $request->salesman_id ?? auth()->id();
+            // payments.salesman_id references salesmen(id), never users(id)
+            $paymentData['salesman_id'] = $request->filled('salesman_id')
+                ? (int) $request->salesman_id
+                : ($party?->salesman_id ?? null);
             $paymentData['is_direct_payment'] = $isDirect;
             if ($isDirect) {
                 $paymentData['party_id'] = null;
@@ -286,7 +291,7 @@ class PaymentController extends Controller implements HasMiddleware
                 return $payment;
             }
 
-            $party = Party::findOrFail($payment->party_id);
+            // Double-entry ledger for party payment using $party loaded above
 
             $receivableAcc = ChartOfAccount::where('name', 'Accounts Receivable')->first();
             $payableAcc = ChartOfAccount::where('name', 'Accounts Payable')->first();
