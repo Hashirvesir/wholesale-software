@@ -79,6 +79,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/pos', [PosController::class, 'index'])->name('pos.index')->middleware('permission:view pos');
     Route::post('/pos', [PosController::class, 'store'])->name('pos.store')->middleware('permission:create pos sale');
     Route::post('/pos/quick-add-customer', [PosController::class, 'quickAddCustomer'])->name('pos.quick-add-customer')->middleware('permission:create pos sale');
+    Route::post('/pos/quick-add-product', [PosController::class, 'quickAddProduct'])->name('pos.quick-add-product')->middleware('permission:manage products|create pos sale|create sales');
     Route::get('/quotations/{quotation}/convert', [QuotationController::class, 'convertToSale'])->name('quotations.convert')->middleware('permission:convert quotations');
     Route::post('/quotations/{quotation}/status', [QuotationController::class, 'updateStatus'])->name('quotations.status')->middleware('permission:edit quotations');
     Route::get('/quotations/{quotation}/pdf', [QuotationController::class, 'downloadPdf'])->name('quotations.pdf')->middleware('permission:view quotations');
@@ -182,6 +183,13 @@ Route::middleware('auth')->group(function () {
     Route::post('/settings/clear-cache', [\App\Http\Controllers\SettingController::class, 'clearCache'])->name('settings.clear-cache')->middleware('permission:manage settings');
     Route::get('/settings/backup-download', [\App\Http\Controllers\SettingController::class, 'downloadBackup'])->name('settings.backup-download')->middleware('permission:download backups');
 
+    // MCP / AI Connector Tokens Management (Claude, ChatGPT, Gemini)
+    Route::get('/mcp-tokens', [\App\Http\Controllers\McpTokenController::class, 'index'])->name('mcp-tokens.index');
+    Route::post('/mcp-tokens', [\App\Http\Controllers\McpTokenController::class, 'store'])->name('mcp-tokens.store');
+    Route::patch('/mcp-tokens/{mcpToken}/tools', [\App\Http\Controllers\McpTokenController::class, 'updateTools'])->name('mcp-tokens.update-tools');
+    Route::patch('/mcp-tokens/{mcpToken}/toggle', [\App\Http\Controllers\McpTokenController::class, 'toggle'])->name('mcp-tokens.toggle');
+    Route::delete('/mcp-tokens/{mcpToken}', [\App\Http\Controllers\McpTokenController::class, 'destroy'])->name('mcp-tokens.destroy');
+
     // StockPOS AI Intelligence Endpoints
     Route::prefix('ai')->name('ai.')->middleware('permission:access ai assistant')->group(function () {
         Route::post('/chat', [\App\Http\Controllers\AiController::class, 'chat'])->name('chat');
@@ -201,5 +209,16 @@ Route::get('/public/purchases/{purchase}/pdf', [PurchaseController::class, 'publ
 Route::get('/public/payments/{payment}/pdf', [PaymentController::class, 'publicPdf'])->name('payments.public-pdf')->middleware('signed');
 Route::get('/public/quotations/{quotation}/pdf', [QuotationController::class, 'publicPdf'])->name('quotations.public-pdf')->middleware('signed');
 Route::get('/public/party-ledger/pdf', [ReportController::class, 'publicPartyLedgerPdf'])->name('reports.party-ledger.public-pdf')->middleware('signed');
+
+// Stateless MCP Server (JSON-RPC 2.0) & OpenAPI 3.1 Endpoints for Claude, ChatGPT & Gemini
+Route::match(['get', 'post', 'delete'], '/mcp', [\App\Http\Controllers\McpController::class, 'handle'])
+    ->name('mcp.endpoint')
+    ->withoutMiddleware('web');
+Route::get('/mcp/openapi.json', [\App\Http\Controllers\McpController::class, 'openApi'])
+    ->name('mcp.openapi')
+    ->withoutMiddleware('web');
+Route::post('/mcp/tools/{tool}', [\App\Http\Controllers\McpController::class, 'executeToolRest'])
+    ->name('mcp.tool-rest')
+    ->withoutMiddleware('web');
 
 require __DIR__.'/auth.php';

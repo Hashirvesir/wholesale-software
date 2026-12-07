@@ -41,6 +41,11 @@ class User extends Authenticatable
         return $this->hasMany(Payment::class, 'salesman_id');
     }
 
+    public function mcpTokens()
+    {
+        return $this->hasMany(McpToken::class);
+    }
+
     /**
      * The attributes that should be hidden for serialization.
      *

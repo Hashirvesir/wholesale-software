@@ -48,21 +48,33 @@ class SettingController extends Controller
         $data['hide_negative_stock_in_sale'] = $request->boolean('hide_negative_stock_in_sale');
 
         if ($request->hasFile('company_logo')) {
-            // Delete old logo if exists in public/logo
-            if ($setting->company_logo && file_exists(public_path($setting->company_logo))) {
-                @unlink(public_path($setting->company_logo));
-            }
-            
             $file = $request->file('company_logo');
-            $filename = time() . '_' . str_replace(' ', '_', $file->getClientOriginalName());
-            
-            // Ensure public/logo directory exists
-            if (!file_exists(public_path('logo'))) {
-                mkdir(public_path('logo'), 0755, true);
+            $safeName = preg_replace('/[^A-Za-z0-9_\-.]/', '_', $file->getClientOriginalName());
+            $filename = time() . '_' . $safeName;
+            $logoDir = public_path('logo');
+
+            if (!file_exists($logoDir)) {
+                @mkdir($logoDir, 0775, true);
             }
-            
-            $file->move(public_path('logo'), $filename);
-            $data['company_logo'] = 'logo/' . $filename;
+
+            $oldLogo = $setting?->company_logo;
+
+            if (is_dir($logoDir) && is_writable($logoDir)) {
+                $file->move($logoDir, $filename);
+                $data['company_logo'] = 'logo/' . $filename;
+            } elseif (file_exists(public_path('storage')) && is_writable(storage_path('app/public'))) {
+                Storage::disk('public')->putFileAs('logo', $file, $filename);
+                $data['company_logo'] = 'storage/logo/' . $filename;
+            } else {
+                return redirect()->back()->withInput()->with(
+                    'error',
+                    'Logo directory (' . $logoDir . ') is not writable. Please fix folder ownership/permissions on the server.'
+                );
+            }
+
+            if ($oldLogo && $oldLogo !== $data['company_logo'] && file_exists(public_path($oldLogo))) {
+                @unlink(public_path($oldLogo));
+            }
         }
 
         $setting->update($data);

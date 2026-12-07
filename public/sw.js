@@ -64,9 +64,12 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Never intercept auth, healthcheck, or offline API endpoints
+    // Never intercept auth, healthcheck, MCP, or offline API endpoints
     if (
+        url.searchParams.has('_sw_bypass') ||
         url.pathname.startsWith('/api/offline/') ||
+        url.pathname === '/mcp' ||
+        url.pathname.startsWith('/mcp/') ||
         url.pathname === '/up' ||
         url.pathname === '/login' ||
         url.pathname === '/logout' ||

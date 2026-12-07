@@ -260,6 +260,10 @@
                                     @can('manage roles')
                                         <x-dropdown-link :href="route('roles.index')">{{ __('Manage Roles') }}</x-dropdown-link>
                                     @endcan
+                                    @canany(['manage settings', 'manage users', 'access ai assistant'])
+                                        <div class="border-t border-gray-100 dark:border-gray-700"></div>
+                                        <x-dropdown-link :href="route('mcp-tokens.index')" class="font-semibold text-indigo-600 dark:text-indigo-400">{{ __('MCP / AI Connectors') }}</x-dropdown-link>
+                                    @endcanany
                                 </x-slot>
                             </x-dropdown>
                         </div>
@@ -693,6 +697,14 @@
                         </template>
 
                         <div class="flex flex-col gap-2">
+                            <button type="button" x-show="!isOnline" @click="syncNow()"
+                                class="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-2xs cursor-pointer">
+                                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                </svg>
+                                <span>Retry Connection</span>
+                            </button>
+
                             <button type="button" @click="syncNow()" :disabled="!isOnline || isSyncing || pendingCount === 0"
                                 class="w-full py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl font-bold flex items-center justify-center gap-1.5 transition shadow-2xs cursor-pointer">
                                 <svg class="w-3.5 h-3.5" :class="isSyncing ? 'animate-spin' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1125,6 +1137,9 @@
                         @can('manage roles')
                             <x-responsive-nav-link :href="route('roles.index')" :active="request()->routeIs('roles.*')">{{ __('Manage Roles') }}</x-responsive-nav-link>
                         @endcan
+                        @canany(['manage settings', 'manage users', 'access ai assistant'])
+                            <x-responsive-nav-link :href="route('mcp-tokens.index')" :active="request()->routeIs('mcp-tokens.*')">{{ __('MCP / AI Connectors') }}</x-responsive-nav-link>
+                        @endcanany
                     </div>
                 </div>
             @endcanany
@@ -1156,10 +1171,11 @@
                             x-text="isSyncing ? 'Synchronizing...' : (isOnline ? (pendingCount > 0 ? 'Online — ' + pendingCount + ' Pending' : 'System Online') : 'Offline Mode' + (pendingCount > 0 ? ' (' + pendingCount + ' Queued)' : ''))"></span>
                     </div>
                     <button type="button" @click="if (window.OfflineSync) window.OfflineSync.checkConnection(true);"
-                        :disabled="!isOnline || isSyncing || pendingCount === 0"
-                        class="px-3 py-1.5 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 rounded-xl transition shadow-xs flex items-center gap-1 cursor-pointer shrink-0">
+                        :disabled="isSyncing || (isOnline && pendingCount === 0)"
+                        class="px-3 py-1.5 text-[11px] font-bold text-white rounded-xl transition shadow-xs flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-40"
+                        :class="!isOnline ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-emerald-600 hover:bg-emerald-700'">
                         <svg class="w-3.5 h-3.5" :class="isSyncing ? 'animate-spin' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
-                        <span x-text="isSyncing ? 'Syncing' : 'Sync'"></span>
+                        <span x-text="isSyncing ? 'Syncing' : (!isOnline ? 'Retry' : 'Sync')"></span>
                     </button>
                 </div>
             </div>

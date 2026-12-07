@@ -2,21 +2,24 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\Sale;
-use App\Models\SaleItem;
-use App\Models\Party;
-use App\Models\Warehouse;
-use App\Models\Product;
-use App\Models\Stock;
-use App\Models\Category;
 use App\Models\Brand;
+use App\Models\Category;
 use App\Models\ChartOfAccount;
 use App\Models\LedgerEntry;
+use App\Models\OpeningStock;
+use App\Models\Party;
 use App\Models\PaymentSplit;
+use App\Models\Product;
+use App\Models\Sale;
+use App\Models\SaleItem;
 use App\Models\Setting;
+use App\Models\Stock;
+use App\Models\Unit;
 use App\Models\User;
+use App\Models\Warehouse;
 use App\Traits\TracksActivity;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Routing\Controllers\HasMiddleware;
@@ -31,20 +34,40 @@ class PosController extends Controller implements HasMiddleware
         return [
             new Middleware('permission:view sales', only: ['index']),
             new Middleware('permission:create sales', only: ['store', 'quickAddCustomer']),
+            new Middleware('permission:manage products|create pos sale|create sales', only: ['quickAddProduct']),
         ];
     }
 
     public function index()
     {
+        $ledgerImpacts = LedgerEntry::whereNotNull('party_id')
+            ->selectRaw('party_id, COALESCE(SUM(debit), 0) - COALESCE(SUM(credit), 0) as net_impact')
+            ->groupBy('party_id')
+            ->pluck('net_impact', 'party_id');
+
+        $oldestUnpaidSales = Sale::whereNotNull('party_id')
+            ->whereRaw('(total_amount - paid_amount) > 0.01')
+            ->selectRaw('party_id, MIN(date) as oldest_date')
+            ->groupBy('party_id')
+            ->pluck('oldest_date', 'party_id');
+
         $customers = Party::whereIn('type', ['customer', 'both'])
             ->where('status', true)
             ->orderBy('name')
             ->get()
-            ->map(function ($customer) {
-                $customer->current_balance = (float)$customer->getCurrentBalance();
-                $customer->credit_limit = (float)($customer->credit_limit ?? 0);
-                $customer->credit_days = (int)($customer->credit_days ?? 0);
-                $customer->has_overdue = $customer->hasOverdueInvoices();
+            ->map(function ($customer) use ($ledgerImpacts, $oldestUnpaidSales) {
+                $opening = (float) ($customer->opening_balance ?? 0);
+                $netOpening = ($customer->balance_type === 'debit') ? $opening : -$opening;
+                $creditDays = (int) ($customer->credit_days ?? 0);
+                $hasOverdue = false;
+                if ($creditDays > 0 && isset($oldestUnpaidSales[$customer->id])) {
+                    $hasOverdue = $oldestUnpaidSales[$customer->id] < now()->subDays($creditDays)->format('Y-m-d');
+                }
+
+                $customer->current_balance = round($netOpening + (float) ($ledgerImpacts[$customer->id] ?? 0), 2);
+                $customer->credit_limit = (float) ($customer->credit_limit ?? 0);
+                $customer->credit_days = $creditDays;
+                $customer->has_overdue = $hasOverdue;
                 $customer->price_tier = $customer->price_tier ?? 'wholesale';
                 $customer->salesman_id = $customer->salesman_id;
                 return $customer;
@@ -56,8 +79,9 @@ class PosController extends Controller implements HasMiddleware
         } else {
             $warehouses = Warehouse::where('status', true)->get();
         }
-        $categories = Category::all();
-        $brands = Brand::all();
+        $categories = Category::orderBy('name')->get();
+        $brands = Brand::orderBy('name')->get();
+        $units = Unit::orderBy('name')->get();
 
         $products = Product::with(['stocks', 'category', 'unit', 'brand'])
             ->where('status', 1)
@@ -91,7 +115,7 @@ class PosController extends Controller implements HasMiddleware
         $settings = Setting::first();
         $salesmen = \App\Models\Salesman::where('status', true)->orderBy('name')->get();
 
-        return view('pos.index', compact('customers', 'warehouses', 'categories', 'brands', 'products', 'paymentAccounts', 'settings', 'salesmen'));
+        return view('pos.index', compact('customers', 'warehouses', 'categories', 'brands', 'units', 'products', 'paymentAccounts', 'settings', 'salesmen'));
     }
 
     public function store(Request $request)
@@ -455,6 +479,181 @@ class PosController extends Controller implements HasMiddleware
                 'credit_limit' => (float)($party->credit_limit ?? 0),
                 'credit_days' => (int)($party->credit_days ?? 0),
                 'has_overdue' => false,
+            ],
+        ]);
+    }
+
+    public function quickAddProduct(Request $request)
+    {
+        $request->merge([
+            'sku' => trim((string) $request->input('sku', '')) ?: null,
+            'barcode' => trim((string) $request->input('barcode', '')) ?: null,
+        ]);
+
+        $validated = $request->validate([
+            'name' => 'required|string|max:255',
+            'sku' => 'nullable|string|max:255|unique:products,sku',
+            'barcode' => 'nullable|string|max:255|unique:products,barcode',
+            'category_id' => 'nullable|exists:categories,id',
+            'brand_id' => 'nullable|exists:brands,id',
+            'unit_id' => 'nullable|exists:units,id',
+            'sale_price' => 'required|numeric|min:0',
+            'wholesale_price' => 'nullable|numeric|min:0',
+            'retail_price' => 'nullable|numeric|min:0',
+            'dealer_price' => 'nullable|numeric|min:0',
+            'alert_quantity' => 'nullable|numeric|min:0',
+            'warehouse_id' => 'nullable|exists:warehouses,id',
+            'opening_stock_qty' => 'nullable|numeric|min:0',
+            'opening_stock_rate' => 'nullable|numeric|min:0',
+        ]);
+
+        $categoryId = $validated['category_id'] ?? Category::first()?->id;
+        $brandId = $validated['brand_id'] ?? Brand::first()?->id;
+        $unitId = $validated['unit_id'] ?? Unit::first()?->id;
+
+        if (!$categoryId || !$brandId || !$unitId) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Please ensure at least one Category, Brand, and Unit exist in the system first.',
+            ], 422);
+        }
+
+        $salePrice = (float) $validated['sale_price'];
+        $wholesalePrice = array_key_exists('wholesale_price', $validated) && $validated['wholesale_price'] !== null
+            ? (float) $validated['wholesale_price']
+            : $salePrice;
+        $retailPrice = array_key_exists('retail_price', $validated) && $validated['retail_price'] !== null
+            ? (float) $validated['retail_price']
+            : $salePrice;
+        $dealerPrice = array_key_exists('dealer_price', $validated) && $validated['dealer_price'] !== null
+            ? (float) $validated['dealer_price']
+            : $salePrice;
+        $alertQty = isset($validated['alert_quantity']) ? (float) $validated['alert_quantity'] : 5;
+
+        $openingQty = isset($validated['opening_stock_qty']) ? (float) $validated['opening_stock_qty'] : 0;
+        $userWarehouseId = auth()->user()?->warehouse_id;
+        $warehouseId = $userWarehouseId ?: ($validated['warehouse_id'] ?? Setting::first()?->shop_warehouse_id ?? Warehouse::first()?->id ?? 1);
+        $openingRate = 0.0;
+
+        if ($openingQty > 0) {
+            $openingRate = array_key_exists('opening_stock_rate', $validated) && $validated['opening_stock_rate'] !== null
+                ? (float) $validated['opening_stock_rate']
+                : ($wholesalePrice > 0 ? $wholesalePrice : $salePrice);
+        }
+
+        $product = DB::transaction(function () use (
+            $validated, $categoryId, $brandId, $unitId,
+            $salePrice, $wholesalePrice, $retailPrice, $dealerPrice, $alertQty,
+            $openingQty, $warehouseId, $openingRate
+        ) {
+            $product = Product::create([
+                'name' => trim($validated['name']),
+                'sku' => $validated['sku'] ?: Product::generateSku(),
+                'barcode' => $validated['barcode'],
+                'category_id' => $categoryId,
+                'brand_id' => $brandId,
+                'unit_id' => $unitId,
+                'sale_price' => $salePrice,
+                'wholesale_price' => $wholesalePrice,
+                'retail_price' => $retailPrice,
+                'dealer_price' => $dealerPrice,
+                'alert_quantity' => $alertQty,
+                'status' => true,
+            ]);
+
+            if ($openingQty > 0) {
+                $total = round($openingQty * $openingRate, 2);
+                $date = now()->toDateString();
+
+                $openingStock = OpeningStock::create([
+                    'product_id' => $product->id,
+                    'warehouse_id' => $warehouseId,
+                    'qty' => $openingQty,
+                    'rate' => $openingRate,
+                    'cargo_amount' => 0,
+                    'total' => $total,
+                    'date' => $date,
+                    'note' => 'Initial Opening Stock via POS Quick Add',
+                ]);
+
+                Stock::create([
+                    'product_id' => $product->id,
+                    'warehouse_id' => $warehouseId,
+                    'qty' => $openingQty,
+                    'avg_cost' => $openingRate,
+                ]);
+
+                if ($total > 0) {
+                    $inventoryAcc = ChartOfAccount::firstOrCreate(
+                        ['name' => 'Inventory'],
+                        ['type' => 'Asset', 'opening_balance' => 0, 'balance_type' => 'debit', 'status' => true]
+                    );
+                    $equityAcc = ChartOfAccount::firstOrCreate(
+                        ['name' => 'Opening Balance Equity'],
+                        ['type' => 'Equity', 'status' => true]
+                    );
+
+                    LedgerEntry::create([
+                        'account_id' => $inventoryAcc->id,
+                        'party_id' => null,
+                        'warehouse_id' => $warehouseId,
+                        'debit' => $total,
+                        'credit' => 0,
+                        'date' => $date,
+                        'reference_type' => 'opening_stock',
+                        'reference_id' => $openingStock->id,
+                        'note' => "Opening Stock for {$product->name}",
+                    ]);
+
+                    LedgerEntry::create([
+                        'account_id' => $equityAcc->id,
+                        'party_id' => null,
+                        'warehouse_id' => $warehouseId,
+                        'debit' => 0,
+                        'credit' => $total,
+                        'date' => $date,
+                        'reference_type' => 'opening_stock',
+                        'reference_id' => $openingStock->id,
+                        'note' => "Opening Stock for {$product->name}",
+                    ]);
+                }
+            }
+
+            Cache::forget('offline_master_data_payload');
+
+            return $product;
+        });
+
+        $product->load(['category', 'brand', 'unit']);
+        $this->logActivity('Quick Created Product from POS', 'Products', $product->id, null, [
+            'product' => $product->toArray(),
+            'opening_stock_qty' => $openingQty,
+            'opening_stock_rate' => $openingRate,
+            'warehouse_id' => $warehouseId,
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'message' => $openingQty > 0
+                ? "Product '{$product->name}' added with {$openingQty} Opening Stock!"
+                : "Product '{$product->name}' added successfully!",
+            'product' => [
+                'id' => $product->id,
+                'name' => $product->name,
+                'sku' => $product->sku ?? '',
+                'barcode' => $product->barcode ?? '',
+                'category_id' => $product->category_id,
+                'category_name' => $product->category->name ?? '',
+                'brand_id' => $product->brand_id,
+                'brand_name' => $product->brand->name ?? '',
+                'unit_name' => $product->unit->name ?? 'pc',
+                'sale_price' => (float) $product->sale_price,
+                'wholesale_price' => (float) ($product->wholesale_price ?? $product->sale_price),
+                'retail_price' => (float) ($product->retail_price ?? $product->sale_price),
+                'dealer_price' => (float) ($product->dealer_price ?? $product->sale_price),
+                'current_stock' => (float) $openingQty,
+                'warehouse_stocks' => $openingQty > 0 ? [$warehouseId => (float) $openingQty] : new \stdClass(),
+                'warehouse_costs' => $openingQty > 0 ? [$warehouseId => (float) $openingRate] : new \stdClass(),
             ],
         ]);
     }

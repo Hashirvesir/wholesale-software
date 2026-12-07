@@ -35,9 +35,11 @@ class PosTest extends TestCase
         // Ensure permissions
         Permission::firstOrCreate(['name' => 'view sales']);
         Permission::firstOrCreate(['name' => 'create sales']);
+        Permission::firstOrCreate(['name' => 'view pos']);
+        Permission::firstOrCreate(['name' => 'create pos sale']);
 
         $role = Role::firstOrCreate(['name' => 'Admin']);
-        $role->givePermissionTo(['view sales', 'create sales']);
+        $role->givePermissionTo(['view sales', 'create sales', 'view pos', 'create pos sale']);
 
         $this->user = User::factory()->create();
         $this->user->assignRole($role);
@@ -98,6 +100,7 @@ class PosTest extends TestCase
         $response->assertStatus(200);
         $response->assertSee('POS Counter');
         $response->assertSee('Scan Ready');
+        $response->assertSee('Quick Add Product');
     }
 
     public function test_quick_add_customer_from_pos(): void
@@ -205,5 +208,75 @@ class PosTest extends TestCase
             'success' => false,
             'message' => 'Walk-In Customer sales must be paid in full — no credit allowed.',
         ]);
+    }
+
+    public function test_quick_add_product_creates_opening_stock_and_ledger_entries(): void
+    {
+        $response = $this->actingAs($this->user)->postJson(route('pos.quick-add-product'), [
+            'name' => 'Quick POS Charger 45W',
+            'barcode' => '69988776655',
+            'sale_price' => 2500,
+            'wholesale_price' => 2100,
+            'opening_stock_qty' => 8,
+            'opening_stock_rate' => 1900,
+            'warehouse_id' => $this->warehouse->id,
+        ]);
+
+        $response->assertOk()
+            ->assertJson([
+                'success' => true,
+                'product' => [
+                    'name' => 'Quick POS Charger 45W',
+                    'barcode' => '69988776655',
+                    'sale_price' => 2500,
+                    'current_stock' => 8,
+                ],
+            ]);
+
+        $created = Product::where('barcode', '69988776655')->firstOrFail();
+        $this->assertNotEmpty($created->sku);
+
+        // Must create OpeningStock, Stock (with avg_cost=1900), and double-entry LedgerEntry (8*1900 = 15200)
+        $this->assertDatabaseHas('opening_stocks', [
+            'product_id' => $created->id,
+            'warehouse_id' => $this->warehouse->id,
+            'qty' => 8,
+            'rate' => 1900,
+            'total' => 15200,
+        ]);
+
+        $this->assertDatabaseHas('stocks', [
+            'product_id' => $created->id,
+            'warehouse_id' => $this->warehouse->id,
+            'qty' => 8,
+            'avg_cost' => 1900,
+        ]);
+
+        $this->assertDatabaseHas('ledger_entries', [
+            'reference_type' => 'opening_stock',
+            'warehouse_id' => $this->warehouse->id,
+            'debit' => 15200,
+            'credit' => 0,
+        ]);
+
+        $this->assertDatabaseHas('ledger_entries', [
+            'reference_type' => 'opening_stock',
+            'warehouse_id' => $this->warehouse->id,
+            'debit' => 0,
+            'credit' => 15200,
+        ]);
+    }
+
+    public function test_quick_add_product_rejects_duplicate_sku(): void
+    {
+        $response = $this->actingAs($this->user)->postJson(route('pos.quick-add-product'), [
+            'name' => 'Duplicate Item',
+            'sku' => 'TEST-SKU-101',
+            'sale_price' => 500,
+            'opening_stock_qty' => 2,
+        ]);
+
+        $response->assertStatus(422)
+            ->assertJsonValidationErrors(['sku']);
     }
 }

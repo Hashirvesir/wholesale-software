@@ -13,6 +13,8 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->validateCsrfTokens(except: [
             'api/offline/*',
+            'mcp',
+            'mcp/*',
         ]);
 
         $middleware->alias([

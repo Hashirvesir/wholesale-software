@@ -15,6 +15,7 @@
         constructor() {
             this.isOnline = navigator.onLine;
             this.isSyncing = false;
+            this.consecutivePingFailures = 0;
             this.lastSyncTime = localStorage.getItem(STORAGE_KEY_LAST_SYNC) || null;
             this.salesQueue = this.loadQueue(STORAGE_KEY_SALES);
             this.paymentsQueue = this.loadQueue(STORAGE_KEY_PAYMENTS);
@@ -107,7 +108,7 @@
 
             // 3. Defer initial ping until page load completes so it never competes with page assets
             const startConnectivityMonitor = () => {
-                setTimeout(() => this.checkConnection(false), 1200);
+                setTimeout(() => this.checkConnection(false), 2000);
                 // Periodic adaptive check: 10s if stuck offline while browser is online, else 45s
                 this.scheduleNextPing();
             };
@@ -120,7 +121,7 @@
 
             // 4. Initial Master Data sync ONLY if online and master data is not yet cached or stale (> 20 mins)
             if (this.isOnline && this.shouldFetchMasterData()) {
-                setTimeout(() => this.fetchMasterData(), 4000);
+                setTimeout(() => this.fetchMasterData(), 5000);
             }
         }
 
@@ -134,44 +135,55 @@
         }
 
         async pingServerOnce() {
-            try {
+            const probe = async (url, timeoutMs) => {
                 const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 8000);
-                const res = await fetch('/api/offline/ping?_t=' + Date.now(), {
-                    method: 'GET',
-                    headers: { 'Accept': 'application/json' },
-                    cache: 'no-store',
-                    signal: controller.signal
-                });
-                clearTimeout(timeoutId);
-                if (res.ok || (res.status >= 200 && res.status < 500)) {
-                    return true;
+                const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+                try {
+                    const res = await fetch(url, {
+                        method: 'GET',
+                        headers: { 'Accept': 'application/json' },
+                        cache: 'no-store',
+                        signal: controller.signal
+                    });
+                    clearTimeout(timeoutId);
+                    return { ok: res.ok || (res.status >= 200 && res.status < 500), timedOut: false };
+                } catch (err) {
+                    clearTimeout(timeoutId);
+                    return { ok: false, timedOut: err && err.name === 'AbortError' };
                 }
-            } catch (e) {}
+            };
 
-            try {
-                const fallbackController = new AbortController();
-                const fbTimeout = setTimeout(() => fallbackController.abort(), 6000);
-                const fbRes = await fetch('/up?_t=' + Date.now(), {
-                    method: 'GET',
-                    cache: 'no-store',
-                    signal: fallbackController.signal
-                });
-                clearTimeout(fbTimeout);
-                return fbRes.ok || (fbRes.status >= 200 && fbRes.status < 500);
-            } catch (fbErr) {
-                return false;
+            const primary = await probe('/api/offline/ping?_t=' + Date.now(), 15000);
+            if (primary.ok) {
+                return primary;
             }
+
+            const fallback = await probe('/up?_t=' + Date.now(), 10000);
+            if (fallback.ok) {
+                return fallback;
+            }
+
+            return { ok: false, timedOut: primary.timedOut || fallback.timedOut };
         }
 
         async checkConnection(triggerSyncIfOnline = false) {
             // If browser itself reports offline, definitely offline
             if (!navigator.onLine) {
+                this.consecutivePingFailures = 0;
                 if (this.isOnline) {
                     this.isOnline = false;
                     this.dispatchStatusEvent();
                 }
                 return false;
+            }
+
+            // Avoid spurious timeout-induced offline flips while server is actively serving masterData/sync
+            if ((this.isFetchingMasterData || this.isSyncing) && !triggerSyncIfOnline) {
+                if (!this.isOnline) {
+                    this.isOnline = true;
+                    this.dispatchStatusEvent();
+                }
+                return true;
             }
 
             if (this.isCheckingConnection) {
@@ -180,23 +192,32 @@
             this.isCheckingConnection = true;
 
             const wasOffline = !this.isOnline;
-            let reachedServer = false;
+            let probeResult = { ok: false, timedOut: false };
 
             try {
-                reachedServer = await this.pingServerOnce();
+                probeResult = await this.pingServerOnce();
 
                 // Retry once after a short pause before ever flipping a live browser to false offline
-                if (!reachedServer && navigator.onLine) {
-                    await new Promise((r) => setTimeout(r, 1200));
+                if (!probeResult.ok && navigator.onLine) {
+                    await new Promise((r) => setTimeout(r, 1500));
                     if (navigator.onLine) {
-                        reachedServer = await this.pingServerOnce();
+                        probeResult = await this.pingServerOnce();
                     }
                 }
             } finally {
                 this.isCheckingConnection = false;
             }
 
-            this.isOnline = reachedServer;
+            if (probeResult.ok) {
+                this.consecutivePingFailures = 0;
+                this.isOnline = true;
+            } else {
+                this.consecutivePingFailures += 1;
+                // Only mark offline immediately on hard network refusal; tolerate 1 transient timeout when browser is online
+                if (!probeResult.timedOut || this.consecutivePingFailures >= 2 || triggerSyncIfOnline) {
+                    this.isOnline = false;
+                }
+            }
             this.dispatchStatusEvent();
 
             const hasRecentError = this.lastErrorTimestamp && (Date.now() - this.lastErrorTimestamp < 60000);
@@ -248,6 +269,8 @@
 
                 if (res.ok) {
                     const data = await res.json();
+                    this.isOnline = true;
+                    this.consecutivePingFailures = 0;
                     this.masterData = data;
                     localStorage.setItem(STORAGE_KEY_MASTER, JSON.stringify(data));
                     localStorage.setItem('invenco_offline_last_sync_timestamp', Date.now().toString());

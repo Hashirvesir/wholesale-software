@@ -43,11 +43,37 @@ class OfflineSyncController extends Controller
     public function masterData()
     {
         $payload = Cache::remember('offline_master_data_payload', 300, function () {
-            $customers = Party::whereIn('type', ['customer', 'both'])
-                ->where('status', true)
+            $ledgerImpacts = LedgerEntry::whereNotNull('party_id')
+                ->selectRaw('party_id, COALESCE(SUM(debit), 0) - COALESCE(SUM(credit), 0) as net_impact')
+                ->groupBy('party_id')
+                ->pluck('net_impact', 'party_id');
+
+            $oldestUnpaidSales = Sale::whereNotNull('party_id')
+                ->whereRaw('(total_amount - paid_amount) > 0.01')
+                ->selectRaw('party_id, MIN(date) as oldest_date')
+                ->groupBy('party_id')
+                ->pluck('oldest_date', 'party_id');
+
+            $allPartiesRaw = Party::where('status', true)
                 ->orderBy('name')
-                ->get()
-                ->map(function ($party) {
+                ->get();
+
+            $computeBalance = function (Party $party) use ($ledgerImpacts): float {
+                $opening = (float) ($party->opening_balance ?? 0);
+                $netOpening = ($party->balance_type === 'debit') ? $opening : -$opening;
+                return round($netOpening + (float) ($ledgerImpacts[$party->id] ?? 0), 2);
+            };
+
+            $customers = $allPartiesRaw
+                ->filter(fn ($p) => in_array($p->type, ['customer', 'both'], true))
+                ->values()
+                ->map(function ($party) use ($computeBalance, $oldestUnpaidSales) {
+                    $hasOverdue = false;
+                    if ($party->type === 'customer' && (int) ($party->credit_days ?? 0) > 0 && isset($oldestUnpaidSales[$party->id])) {
+                        $cutoff = now()->subDays((int) $party->credit_days)->format('Y-m-d');
+                        $hasOverdue = $oldestUnpaidSales[$party->id] < $cutoff;
+                    }
+
                     return [
                         'id' => $party->id,
                         'name' => $party->name,
@@ -56,24 +82,21 @@ class OfflineSyncController extends Controller
                         'phone' => $party->phone ?? '',
                         'address' => $party->address ?? '',
                         'price_tier' => $party->price_tier ?? 'wholesale',
-                        'current_balance' => (float)$party->getCurrentBalance(),
-                        'credit_limit' => (float)($party->credit_limit ?? 0),
-                        'credit_days' => (int)($party->credit_days ?? 0),
-                        'has_overdue' => $party->type === 'customer' ? $party->hasOverdueInvoices() : false,
+                        'current_balance' => $computeBalance($party),
+                        'credit_limit' => (float) ($party->credit_limit ?? 0),
+                        'credit_days' => (int) ($party->credit_days ?? 0),
+                        'has_overdue' => $hasOverdue,
                     ];
                 });
 
-            $parties = Party::where('status', true)
-                ->orderBy('name')
-                ->get()
-                ->map(function ($party) {
-                    return [
-                        'id' => $party->id,
-                        'name' => $party->name,
-                        'type' => $party->type,
-                        'balance' => (float)$party->getCurrentBalance(),
-                    ];
-                });
+            $parties = $allPartiesRaw->map(function ($party) use ($computeBalance) {
+                return [
+                    'id' => $party->id,
+                    'name' => $party->name,
+                    'type' => $party->type,
+                    'balance' => $computeBalance($party),
+                ];
+            });
 
             $warehouses = Warehouse::where('status', true)->get(['id', 'name', 'location']);
 

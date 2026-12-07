@@ -63,6 +63,11 @@ class Product extends Model
 
     public function getCurrentStock($warehouseId = null)
     {
+        if ($this->relationLoaded('stocks')) {
+            return (float) ($warehouseId
+                ? $this->stocks->where('warehouse_id', $warehouseId)->sum('qty')
+                : $this->stocks->sum('qty'));
+        }
         $query = $this->stocks();
         if ($warehouseId) {
             $query->where('warehouse_id', $warehouseId);

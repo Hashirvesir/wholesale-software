@@ -308,6 +308,16 @@
                                         </span>
                                     </div>
                                 </div>
+                                @canany(['manage products', 'create pos sale', 'create sales'])
+                                    <button type="button" @click="openQuickProductModal(productSearch)"
+                                        class="px-3 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5 shadow-sm transition active:scale-95 shrink-0 cursor-pointer"
+                                        title="Quick Add New Product (Opening Stock)">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M12 4v16m8-8H4" />
+                                        </svg>
+                                        <span class="hidden sm:inline">Product</span>
+                                    </button>
+                                @endcanany
                             </div>
 
                             <!-- Product Search Results Dropdown -->
@@ -359,6 +369,20 @@
                                     </div>
                                 </template>
                             </div>
+
+                            <!-- Empty search state with 1-click Quick Add -->
+                            @canany(['manage products', 'create pos sale', 'create sales'])
+                            <div x-show="productDropdownOpen && productSearch.trim().length > 0 && filteredProducts().length === 0" x-cloak
+                                class="absolute z-50 left-0 right-0 mt-1 bg-white dark:bg-gray-800 rounded-xl shadow-2xl border border-gray-200 dark:border-gray-700 p-3 flex items-center justify-between gap-3">
+                                <div class="text-xs text-gray-500 dark:text-gray-400">
+                                    No product matched "<span class="font-bold text-gray-900 dark:text-white" x-text="productSearch"></span>".
+                                </div>
+                                <button type="button" @click="openQuickProductModal(productSearch)"
+                                    class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black uppercase tracking-wider shrink-0 transition">
+                                    + Quick Add Product
+                                </button>
+                            </div>
+                            @endcanany
                         </div>
 
                         <!-- Category Filter Chips -->
@@ -922,6 +946,149 @@
             </div>
         </div>
 
+        <!-- QUICK ADD PRODUCT MODAL (With Opening Stock) -->
+        <div x-show="showProductModal" x-cloak
+            x-transition:enter="transition ease-out duration-200"
+            x-transition:enter-start="opacity-0"
+            x-transition:enter-end="opacity-100"
+            x-transition:leave="transition ease-in duration-150"
+            x-transition:leave-start="opacity-100"
+            x-transition:leave-end="opacity-0"
+            class="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/75 backdrop-blur-sm p-4 overflow-y-auto">
+            <div x-show="showProductModal"
+                x-transition:enter="transition ease-out duration-200"
+                x-transition:enter-start="opacity-0 scale-95"
+                x-transition:enter-end="opacity-100 scale-100"
+                x-transition:leave="transition ease-in duration-150"
+                x-transition:leave-start="opacity-100 scale-100"
+                x-transition:leave-end="opacity-0 scale-95"
+                class="bg-white dark:bg-gray-800 rounded-2xl max-w-lg w-full shadow-2xl border border-gray-100 dark:border-gray-700 overflow-hidden p-6 my-8"
+                @click.away="showProductModal = false">
+                <div class="flex justify-between items-center pb-3 border-b dark:border-gray-700">
+                    <div>
+                        <h3 class="text-base font-black text-gray-900 dark:text-gray-100 uppercase">Quick Add Product</h3>
+                        <p class="text-[11px] text-gray-500 dark:text-gray-400">Add product &amp; initial Opening Stock directly from POS.</p>
+                    </div>
+                    <button type="button" @click="showProductModal = false" class="text-gray-400 hover:text-gray-600 text-xl font-black">&times;</button>
+                </div>
+
+                <div x-show="productModalError" x-cloak
+                    class="mt-3 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-300 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs font-bold"
+                    x-text="productModalError"></div>
+
+                <form @submit.prevent="saveQuickProduct" class="mt-4 space-y-3">
+                    <div>
+                        <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Product Name *</label>
+                        <input type="text" x-ref="quickProductNameInput" x-model="newProduct.name" required
+                            class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500 transition"
+                            placeholder="e.g. Fast Type-C Cable 1.5m" />
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">SKU (Optional)</label>
+                            <input type="text" x-model="newProduct.sku"
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 font-mono focus:ring-indigo-500 focus:border-indigo-500 transition"
+                                placeholder="Auto if blank" />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Barcode (Optional)</label>
+                            <input type="text" x-model="newProduct.barcode"
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 font-mono focus:ring-indigo-500 focus:border-indigo-500 transition"
+                                placeholder="Scan or type barcode" />
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-3 gap-2">
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Category *</label>
+                            <select x-model="newProduct.category_id" required
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500 transition">
+                                @foreach ($categories as $cat)
+                                    <option value="{{ $cat->id }}">{{ $cat->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Brand *</label>
+                            <select x-model="newProduct.brand_id" required
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500 transition">
+                                @foreach ($brands as $br)
+                                    <option value="{{ $br->id }}">{{ $br->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Unit *</label>
+                            <select x-model="newProduct.unit_id" required
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500 transition">
+                                @foreach ($units as $un)
+                                    <option value="{{ $un->id }}">{{ $un->name }} ({{ $un->short_name ?? $un->name }})</option>
+                                @endforeach
+                            </select>
+                        </div>
+                    </div>
+
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Sale Price *</label>
+                            <input type="number" x-model.number="newProduct.sale_price" step="0.01" min="0" required
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 font-bold focus:ring-indigo-500 focus:border-indigo-500 transition"
+                                placeholder="0.00" />
+                        </div>
+                        <div>
+                            <label class="block text-xs font-bold text-gray-700 dark:text-gray-300 mb-1">Wholesale Price</label>
+                            <input type="number" x-model.number="newProduct.wholesale_price" step="0.01" min="0"
+                                class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:ring-indigo-500 focus:border-indigo-500 transition"
+                                placeholder="Defaults to Sale Price" />
+                        </div>
+                    </div>
+
+                    <!-- Opening Stock Section -->
+                    <div class="p-3 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800 space-y-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-[11px] font-black uppercase tracking-wider text-emerald-800 dark:text-emerald-300">
+                                Initial Stock (Opening Stock)
+                            </span>
+                            <span class="text-[10px] font-semibold text-emerald-700 dark:text-emerald-400">
+                                Posts Stock + Inventory Ledger
+                            </span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-2">
+                            <div>
+                                <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">Initial Qty</label>
+                                <input type="number" x-model.number="newProduct.opening_stock_qty" step="any" min="0"
+                                    class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 font-bold focus:ring-emerald-500 focus:border-emerald-500"
+                                    placeholder="0" />
+                            </div>
+                            <div>
+                                <label class="block text-[11px] font-bold text-gray-700 dark:text-gray-300 mb-1">Cost Rate (Avg Cost)</label>
+                                <input type="number" x-model.number="newProduct.opening_stock_rate" step="0.01" min="0"
+                                    class="w-full text-xs rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:ring-emerald-500 focus:border-emerald-500"
+                                    placeholder="Defaults to Wholesale/Sale" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <label class="flex items-center gap-2 text-xs font-semibold text-gray-700 dark:text-gray-300 cursor-pointer pt-1">
+                        <input type="checkbox" x-model="newProductAddToCart"
+                            class="rounded border-gray-300 dark:border-gray-600 text-indigo-600 focus:ring-indigo-500">
+                        <span>Add product to current POS cart immediately after saving</span>
+                    </label>
+
+                    <div class="pt-3 flex justify-end gap-2 border-t dark:border-gray-700">
+                        <button type="button" @click="showProductModal = false"
+                            class="px-4 py-2 text-xs font-bold rounded-lg border border-gray-300 dark:border-gray-600 text-gray-700 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 transition">Cancel</button>
+                        <button type="submit" :disabled="savingProduct"
+                            class="px-4 py-2 text-xs font-black uppercase tracking-wider rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 transition active:scale-95">
+                            <span x-show="!savingProduct">Save Product</span>
+                            <span x-show="savingProduct">Saving...</span>
+                        </button>
+                    </div>
+                </form>
+            </div>
+        </div>
+
         <!-- HELD CARTS MODAL -->
         <div x-show="showHeldModal" x-cloak
             x-transition:enter="transition ease-out duration-200"
@@ -1027,8 +1194,26 @@
                 errorMessage: '',
                 showSuccessModal: false,
                 showCustomerModal: false,
+                showProductModal: false,
                 showHeldModal: false,
                 savingCustomer: false,
+                savingProduct: false,
+                productModalError: '',
+                newProductAddToCart: true,
+
+                // Product quick form
+                newProduct: {
+                    name: '',
+                    sku: '',
+                    barcode: '',
+                    category_id: '{{ $categories->first()->id ?? "" }}',
+                    brand_id: '{{ $brands->first()->id ?? "" }}',
+                    unit_id: '{{ $units->first()->id ?? "" }}',
+                    sale_price: '',
+                    wholesale_price: '',
+                    opening_stock_qty: 1,
+                    opening_stock_rate: ''
+                },
 
                 // Customer quick form
                 newCustomer: {
@@ -1179,8 +1364,14 @@
 
                 // Global Shortcuts Handler
                 handleGlobalKey(e) {
-                    // Don't intercept if typing in a modal textarea or customer modal
-                    if (this.showCustomerModal) return;
+                    // Don't intercept if typing in a modal textarea or quick-add modal
+                    if (this.showCustomerModal || this.showProductModal) {
+                        if (e.key === 'Escape') {
+                            this.showCustomerModal = false;
+                            this.showProductModal = false;
+                        }
+                        return;
+                    }
 
                     if (e.key === 'F1') {
                         e.preventDefault();
@@ -1388,6 +1579,98 @@
                         }
                     } finally {
                         this.savingCustomer = false;
+                    }
+                },
+
+                openQuickProductModal(prefillText = '') {
+                    const text = (prefillText || '').trim();
+                    const isLikelyBarcode = /^[0-9A-Za-z\-]{5,}$/.test(text) && !/\s/.test(text) && /\d/.test(text);
+                    this.productModalError = '';
+                    this.newProductAddToCart = true;
+                    this.newProduct = {
+                        name: isLikelyBarcode ? '' : text,
+                        sku: '',
+                        barcode: isLikelyBarcode ? text : '',
+                        category_id: this.selectedCategory || '{{ $categories->first()->id ?? "" }}',
+                        brand_id: '{{ $brands->first()->id ?? "" }}',
+                        unit_id: '{{ $units->first()->id ?? "" }}',
+                        sale_price: '',
+                        wholesale_price: '',
+                        opening_stock_qty: 1,
+                        opening_stock_rate: ''
+                    };
+                    this.productDropdownOpen = false;
+                    this.showProductModal = true;
+                    this.$nextTick(() => {
+                        this.$refs.quickProductNameInput?.focus();
+                    });
+                },
+
+                async saveQuickProduct() {
+                    this.productModalError = '';
+                    const isOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                    if (isOffline) {
+                        this.productModalError = 'Quick Product Add requires an active internet/server connection.';
+                        return;
+                    }
+
+                    this.savingProduct = true;
+                    try {
+                        const payload = {
+                            name: this.newProduct.name,
+                            sku: this.newProduct.sku || null,
+                            barcode: this.newProduct.barcode || null,
+                            category_id: this.newProduct.category_id || null,
+                            brand_id: this.newProduct.brand_id || null,
+                            unit_id: this.newProduct.unit_id || null,
+                            sale_price: this.newProduct.sale_price,
+                            wholesale_price: (this.newProduct.wholesale_price !== '' && this.newProduct.wholesale_price !== null) ? this.newProduct.wholesale_price : null,
+                            opening_stock_qty: (this.newProduct.opening_stock_qty !== '' && this.newProduct.opening_stock_qty !== null) ? this.newProduct.opening_stock_qty : 0,
+                            opening_stock_rate: (this.newProduct.opening_stock_rate !== '' && this.newProduct.opening_stock_rate !== null) ? this.newProduct.opening_stock_rate : null,
+                            warehouse_id: this.warehouse_id
+                        };
+
+                        const res = await fetch('{{ route("pos.quick-add-product") }}', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                'X-CSRF-TOKEN': '{{ csrf_token() }}',
+                                'Accept': 'application/json'
+                            },
+                            body: JSON.stringify(payload)
+                        });
+
+                        const data = await res.json();
+                        if (res.ok && data.success && data.product) {
+                            this.products.unshift(data.product);
+                            try {
+                                localStorage.setItem('invenco_pos_cached_products', JSON.stringify(this.products));
+                                const mRaw = localStorage.getItem('invenco_offline_master_data');
+                                if (mRaw) {
+                                    const m = JSON.parse(mRaw);
+                                    if (Array.isArray(m.products)) {
+                                        m.products.unshift(data.product);
+                                        localStorage.setItem('invenco_offline_master_data', JSON.stringify(m));
+                                    }
+                                }
+                            } catch (e) {}
+
+                            if (this.newProductAddToCart) {
+                                this.addProductToCart(data.product);
+                            }
+                            this.productSearch = '';
+                            this.showProductModal = false;
+                        } else {
+                            let errMsg = data.message || 'Failed to save product.';
+                            if (data.errors) {
+                                errMsg = Object.values(data.errors).flat().join(' ');
+                            }
+                            this.productModalError = errMsg;
+                        }
+                    } catch (err) {
+                        this.productModalError = 'Error saving product: ' + err.message;
+                    } finally {
+                        this.savingProduct = false;
                     }
                 },
 
