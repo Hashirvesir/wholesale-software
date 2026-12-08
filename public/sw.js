@@ -1,4 +1,4 @@
-const CACHE_NAME = 'wholesale-offline-v3';
+const CACHE_NAME = 'wholesale-offline-v4';
 const STATIC_ASSETS = [
     '/offline',
     '/manifest.json',
@@ -116,7 +116,7 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // Unhashed local JS/CSS scripts (/js/*): Network-First so app updates always take effect immediately
+    // Unhashed local JS/CSS scripts (/js/*): Network-First with timeout safety so slow client links never hang forever
     if (url.origin === self.location.origin && url.pathname.startsWith('/js/')) {
         event.respondWith(
             fetch(request)

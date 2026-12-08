@@ -55,10 +55,10 @@
         }
 
         init() {
-            // 1. Register Service Worker & immediately check for updates
+            // 1. Register Service Worker bypassing HTTP cache so client browsers always pick up SW fixes
             if ('serviceWorker' in navigator) {
                 window.addEventListener('load', () => {
-                    navigator.serviceWorker.register('/sw.js')
+                    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' })
                         .then((reg) => {
                             if (reg && typeof reg.update === 'function') {
                                 reg.update().catch(() => {});
@@ -127,7 +127,7 @@
 
         scheduleNextPing() {
             if (this.pingTimer) clearTimeout(this.pingTimer);
-            const delay = (!this.isOnline && navigator.onLine) ? 10000 : 45000;
+            const delay = (!this.isOnline && navigator.onLine) ? 5000 : 45000;
             this.pingTimer = setTimeout(async () => {
                 await this.checkConnection(false);
                 this.scheduleNextPing();
@@ -213,8 +213,8 @@
                 this.isOnline = true;
             } else {
                 this.consecutivePingFailures += 1;
-                // Only mark offline immediately on hard network refusal; tolerate 1 transient timeout when browser is online
-                if (!probeResult.timedOut || this.consecutivePingFailures >= 2 || triggerSyncIfOnline) {
+                // Require 2 consecutive check cycles (each already retries twice) before marking a live browser offline
+                if (this.consecutivePingFailures >= 2 || triggerSyncIfOnline) {
                     this.isOnline = false;
                 }
             }

@@ -88,7 +88,21 @@
                     }
                 }
                 document.addEventListener("DOMContentLoaded", updateOfflineQueueBox);
-                window.addEventListener("offline-status-changed", updateOfflineQueueBox);
+                window.addEventListener("offline-status-changed", function(e) {
+                    updateOfflineQueueBox();
+                    if (e && e.detail && e.detail.isOnline && navigator.onLine) {
+                        window.location.reload();
+                    }
+                });
+                window.addEventListener("online", function() {
+                    if (window.OfflineSync) {
+                        window.OfflineSync.checkConnection(true).then(function(ok) {
+                            if (ok) window.location.reload();
+                        });
+                    } else {
+                        window.location.reload();
+                    }
+                });
                 window.addEventListener("offline-sync-completed", updateOfflineQueueBox);
             })();
         </script>';
