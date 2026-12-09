@@ -657,8 +657,9 @@
 
                 init() {
                     const syncFromMaster = (onlyIfOfflineOrEmpty = true) => {
+                        if (!window.OFFLINE_MODE_ENABLED) return;
                         try {
-                            const isOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                            const isOffline = window.OFFLINE_MODE_ENABLED && (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline));
                             if (onlyIfOfflineOrEmpty && !isOffline && this.products.length > 0 && this.customers.length > 0) {
                                 return;
                             }
@@ -678,7 +679,7 @@
                     syncFromMaster(true);
                     window.addEventListener('offline-sync-completed', () => syncFromMaster(false));
                     window.addEventListener('offline-status-changed', () => {
-                        if (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
+                        if (window.OFFLINE_MODE_ENABLED && (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline))) {
                             syncFromMaster(true);
                         }
                     });
@@ -1135,8 +1136,8 @@
                     }
 
                     // Determine true connectivity (detect mid-session Wi-Fi drop before form POST)
-                    let isReallyOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
-                    if (!isReallyOffline) {
+                    let isReallyOffline = window.OFFLINE_MODE_ENABLED && (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline));
+                    if (window.OFFLINE_MODE_ENABLED && !isReallyOffline) {
                         try {
                             const ctrl = new AbortController();
                             const tId = setTimeout(() => ctrl.abort(), 2000);

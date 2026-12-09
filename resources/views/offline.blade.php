@@ -120,7 +120,9 @@
         <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>Offline - {{ config('app.name', 'Invenco') }}</title>
         @vite(['resources/css/app.css', 'resources/js/app.js'])
-        <script src="/js/offline-sync.js?v={{ filemtime(public_path('js/offline-sync.js')) }}"></script>
+        @if (config('app.offline_mode_enabled', false))
+            <script src="/js/offline-sync.js?v={{ filemtime(public_path('js/offline-sync.js')) }}"></script>
+        @endif
     </head>
     <body class="bg-gray-100 dark:bg-gray-900 min-h-screen antialiased">
         {!! $offlineCard !!}

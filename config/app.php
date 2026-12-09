@@ -15,6 +15,9 @@ return [
 
     'name' => env('APP_NAME', 'Laravel'),
 
+    // Temporary incident isolation switch. Re-enable after the connection issue is resolved.
+    'offline_mode_enabled' => false,
+
     /*
     |--------------------------------------------------------------------------
     | Application Environment

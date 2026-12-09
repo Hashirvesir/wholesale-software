@@ -1541,7 +1541,7 @@
                 async saveQuickCustomer() {
                     this.savingCustomer = true;
                     try {
-                        const isOffline = !navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline);
+                        const isOffline = window.OFFLINE_MODE_ENABLED && (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline));
                         if (isOffline && window.OfflineSync) {
                             const offCust = window.OfflineSync.saveOfflineCustomer(this.newCustomer);
                             this.customers.unshift(offCust);
@@ -1569,7 +1569,7 @@
                             alert(data.message || 'Failed to save customer');
                         }
                     } catch (err) {
-                        if (window.OfflineSync) {
+                        if (window.OFFLINE_MODE_ENABLED && window.OfflineSync) {
                             const offCust = window.OfflineSync.saveOfflineCustomer(this.newCustomer);
                             this.customers.unshift(offCust);
                             this.selectCustomer(offCust);
@@ -2159,7 +2159,7 @@
                     };
 
                     // Check if offline before attempting network request
-                    if (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline)) {
+                    if (window.OFFLINE_MODE_ENABLED && (!navigator.onLine || (window.OfflineSync && !window.OfflineSync.isOnline))) {
                         return this.submitOfflineSale(payload, mode);
                     }
 
@@ -2196,7 +2196,10 @@
 
                     } catch (err) {
                         // Network error: automatically fallback to offline sale queue!
-                        return this.submitOfflineSale(payload, mode);
+                        if (window.OFFLINE_MODE_ENABLED) {
+                            return this.submitOfflineSale(payload, mode);
+                        }
+                        this.errorMessage = 'Could not reach the server. The sale was not saved; please retry when the connection is restored.';
                     } finally {
                         this.isSubmitting = false;
                     }

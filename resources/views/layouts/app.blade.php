@@ -18,12 +18,35 @@
     <link href="https://fonts.bunny.net/css?family=figtree:400,500,600&display=swap" rel="stylesheet" />
 
     <!-- PWA & Offline Support -->
-    <link rel="manifest" href="/manifest.json">
+    @if (config('app.offline_mode_enabled', false))
+        <link rel="manifest" href="/manifest.json">
+    @endif
     <meta name="theme-color" content="#059669">
 
     <!-- Scripts -->
     @vite(['resources/css/app.css', 'resources/js/app.js'])
-    <script src="/js/offline-sync.js?v={{ filemtime(public_path('js/offline-sync.js')) }}"></script>
+    <script>window.OFFLINE_MODE_ENABLED = @json((bool) config('app.offline_mode_enabled', false));</script>
+    @if (config('app.offline_mode_enabled', false))
+        <script src="/js/offline-sync.js?v={{ filemtime(public_path('js/offline-sync.js')) }}"></script>
+    @else
+        <script>
+            if ('serviceWorker' in navigator) {
+                window.addEventListener('load', function () {
+                    navigator.serviceWorker.getRegistrations().then(function (registrations) {
+                        return Promise.all(registrations.filter(function (registration) {
+                            return [registration.active, registration.waiting, registration.installing]
+                                .filter(Boolean)
+                                .some(function (worker) {
+                                    return new URL(worker.scriptURL).pathname === '/sw.js';
+                                });
+                        }).map(function (registration) {
+                            return registration.unregister();
+                        }));
+                    }).catch(function () {});
+                }, { once: true });
+            }
+        </script>
+    @endif
     <script src="/js/keyboard-nav.js?v={{ filemtime(public_path('js/keyboard-nav.js')) }}" defer></script>
     <style>
         [x-cloak] {

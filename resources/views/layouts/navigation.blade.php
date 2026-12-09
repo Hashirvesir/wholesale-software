@@ -563,6 +563,7 @@
                 <div class="h-5 w-px bg-gray-200 dark:bg-gray-700 mx-0.5"></div>
 
                 <!-- Offline / Online Sync Indicator -->
+                @if (config('app.offline_mode_enabled', false))
                 @canany(['access offline mode', 'create sales', 'create pos sale', 'create payments'])
                 <div x-data="{
                     open: false,
@@ -721,6 +722,7 @@
                     </div>
                 </div>
                 @endcan
+                @endif
 
                 <!-- Dark Mode Toggle -->
 
@@ -1145,6 +1147,7 @@
             @endcanany
 
             <!-- Mobile Offline Sync Status Bar -->
+            @if (config('app.offline_mode_enabled', false))
             @canany(['access offline mode', 'create sales', 'create pos sale', 'create payments'])
             <div x-data="{
                 isOnline: navigator.onLine,
@@ -1180,6 +1183,7 @@
                 </div>
             </div>
             @endcan
+            @endif
 
             <!-- Profile & Settings (Mobile Bottom) -->
             <div class="p-2 border-t border-gray-100 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/40 space-y-1">
