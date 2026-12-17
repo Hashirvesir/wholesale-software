@@ -57,6 +57,10 @@ class OfflineSyncController extends Controller
             $allPartiesRaw = Party::where('status', true)
                 ->orderBy('name')
                 ->get();
+            $settings = Setting::first();
+            $offlineSalePartyTypes = $settings?->allow_cross_party_transactions
+                ? ['customer', 'both', 'vendor']
+                : ['customer', 'both'];
 
             $computeBalance = function (Party $party) use ($ledgerImpacts): float {
                 $opening = (float) ($party->opening_balance ?? 0);
@@ -65,11 +69,14 @@ class OfflineSyncController extends Controller
             };
 
             $customers = $allPartiesRaw
-                ->filter(fn ($p) => in_array($p->type, ['customer', 'both'], true))
+                ->filter(fn ($p) => in_array($p->type, $offlineSalePartyTypes, true))
+                ->reject(fn ($party) => $settings?->walk_in_customer_id
+                    && $party->isWalkInCustomerLabel()
+                    && (int) $party->id !== (int) $settings->walk_in_customer_id)
                 ->values()
                 ->map(function ($party) use ($computeBalance, $oldestUnpaidSales) {
                     $hasOverdue = false;
-                    if ($party->type === 'customer' && (int) ($party->credit_days ?? 0) > 0 && isset($oldestUnpaidSales[$party->id])) {
+                    if ((int) ($party->credit_days ?? 0) > 0 && isset($oldestUnpaidSales[$party->id])) {
                         $cutoff = now()->subDays((int) $party->credit_days)->format('Y-m-d');
                         $hasOverdue = $oldestUnpaidSales[$party->id] < $cutoff;
                     }
@@ -129,8 +136,6 @@ class OfflineSyncController extends Controller
                 ->where('status', true)
                 ->get(['id', 'name', 'type']);
 
-            $settings = Setting::first();
-
             // Cached dashboard & quick view stats for offline view
             $today = now()->toDateString();
             $dashboardStats = [
@@ -155,6 +160,7 @@ class OfflineSyncController extends Controller
                     'walk_in_customer_id' => $settings->walk_in_customer_id ?? null,
                     'shop_warehouse_id' => $settings->shop_warehouse_id ?? null,
                     'currency_symbol' => $settings->currency_symbol ?? 'Rs',
+                    'allow_cross_party_transactions' => (bool) ($settings->allow_cross_party_transactions ?? false),
                     'company_name' => $settings->company_name ?? 'Wholesale Software',
                 ],
                 'dashboard_stats' => $dashboardStats,
@@ -287,9 +293,24 @@ class OfflineSyncController extends Controller
                     }
 
                     $discount = (float)($rawSale['discount_amount'] ?? 0);
-                    $total = max(0, $subtotal - $discount);
+                    $deliveryCharges = (float)($rawSale['delivery_charges'] ?? 0);
+                    if ($discount < 0 || $discount > $subtotal || $deliveryCharges < 0) {
+                        throw new \InvalidArgumentException('Offline sale discount or delivery charges are invalid.');
+                    }
+                    $total = round(max(0, $subtotal - $discount) + $deliveryCharges, 2);
 
                     $party = Party::findOrFail($partyId);
+                    $allowedPartyTypes = $settings?->allow_cross_party_transactions
+                        ? ['customer', 'both', 'vendor']
+                        : ['customer', 'both'];
+                    if (!in_array($party->type, $allowedPartyTypes, true)) {
+                        throw new \InvalidArgumentException('This party type is not enabled for offline sales.');
+                    }
+                    if ($settings?->walk_in_customer_id
+                        && $party->isWalkInCustomerLabel()
+                        && (int) $party->id !== (int) $settings->walk_in_customer_id) {
+                        throw new \InvalidArgumentException('Use the configured Walk-In Customer record for offline sales.');
+                    }
                     $currentBalance = $party->getCurrentBalance();
                     $totalPaid = collect($payments)->sum(fn($p) => (float)($p['amount'] ?? 0));
 
@@ -315,6 +336,7 @@ class OfflineSyncController extends Controller
                         'date' => $saleDate,
                         'total_amount' => $total,
                         'discount_amount' => $discount,
+                        'delivery_charges' => $deliveryCharges,
                         'paid_amount' => $invoicePaidAmount,
                         'note' => $note,
                     ]);
@@ -594,9 +616,7 @@ class OfflineSyncController extends Controller
                         // Standard Party payment
                         $receivableAcc = ChartOfAccount::where('name', 'Accounts Receivable')->first();
                         $payableAcc = ChartOfAccount::where('name', 'Accounts Payable')->first();
-                        $targetAcc = ($party->type === 'customer' || ($party->type === 'both' && $paymentType === 'received'))
-                            ? $receivableAcc
-                            : $payableAcc;
+                        $targetAcc = $paymentType === 'received' ? $receivableAcc : $payableAcc;
 
                         if ($paymentType === 'received') {
                             // Debit cash/bank account

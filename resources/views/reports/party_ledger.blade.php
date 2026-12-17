@@ -93,6 +93,17 @@
                             </div>
                         </div>
                         <div>
+                            <x-input-label for="warehouse_id" :value="__('Warehouse')"
+                                class="text-xs font-black uppercase tracking-widest mb-1" />
+                            <select name="warehouse_id" id="warehouse_id"
+                                class="block mt-1 w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-indigo-500 rounded-xl text-xs">
+                                <option value="">All Warehouses</option>
+                                @foreach ($warehouses as $warehouse)
+                                    <option value="{{ $warehouse->id }}" @selected($selectedWarehouseId == $warehouse->id)>{{ $warehouse->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
                             <x-input-label for="start_date" :value="__('Start Date')"
                                 class="text-xs font-black uppercase tracking-widest mb-1" />
                             <x-text-input type="date" name="start_date" id="start_date"
@@ -177,6 +188,9 @@
                                 <p class="text-[10px] text-gray-400 font-bold uppercase tracking-widest mt-1">
                                     Statement from <span class="text-indigo-500">{{ $startDate }}</span> to <span
                                         class="text-indigo-500">{{ $endDate }}</span>
+                                    @if ($selectedWarehouseId)
+                                        · Warehouse: <span class="text-indigo-500">{{ $warehouses->firstWhere('id', $selectedWarehouseId)?->name }}</span>
+                                    @endif
                                 </p>
                             </div>
                             <div class="text-right flex items-center gap-2">
@@ -206,6 +220,7 @@
                                         'party_id' => $selectedPartyId,
                                         'start_date' => $startDate,
                                         'end_date' => $endDate,
+                                        'warehouse_id' => $selectedWarehouseId,
                                         'pdf' => 1,
                                     ]);
                                     $template = $settings->whatsapp_ledger_template ?: "Assalam-o-Alaikum {party_name}, aapka statement bhej raha hun.\nPeriod: {start_date} to {end_date}\nBalance: {balance}\n\nLedger PDF: {ledger_link}\n\nShukriya,\n{company_name}";
@@ -370,6 +385,42 @@
                                                         </span>
                                                     @endif
                                                 </div>
+                                                @if ($entry->product_lines->isNotEmpty() || $entry->invoice_summary)
+                                                    <details class="group mt-3 max-w-2xl text-xs">
+                                                        <summary class="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2.5 text-indigo-950 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50 dark:border-indigo-900/70 dark:bg-indigo-950/30 dark:text-indigo-100 dark:hover:bg-indigo-950/50">
+                                                            <span class="flex min-w-0 items-center gap-2.5">
+                                                                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-sm dark:bg-gray-800 dark:text-indigo-300">
+                                                                    <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M20 7 12 3 4 7m16 0-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>
+                                                                </span>
+                                                                <span class="min-w-0 text-left">
+                                                                    <span class="block font-black">Invoice products</span>
+                                                                    <span class="block text-[10px] font-medium text-indigo-500 dark:text-indigo-300">{{ $entry->product_lines->count() }} items · click to view</span>
+                                                                </span>
+                                                            </span>
+                                                            <svg class="h-4 w-4 shrink-0 text-indigo-500 transition-transform duration-200 group-open:rotate-180 dark:text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 9 6 6 6-6" /></svg>
+                                                        </summary>
+                                                        <div class="mt-2 space-y-1 rounded-xl border border-gray-200 bg-white p-2 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+                                                            @if ($entry->invoice_summary)
+                                                                <div class="grid grid-cols-2 gap-x-4 gap-y-1 rounded-lg bg-indigo-50/70 px-3 py-2 text-[10px] text-gray-600 dark:bg-indigo-950/30 dark:text-gray-300 sm:grid-cols-4">
+                                                                    <span>Items: <strong>{{ number_format($entry->invoice_summary['subtotal'], 2) }}</strong></span>
+                                                                    @if ($entry->invoice_summary['discount'] > 0)
+                                                                        <span>Discount: <strong>-{{ number_format($entry->invoice_summary['discount'], 2) }}</strong></span>
+                                                                    @endif
+                                                                    @if ($entry->invoice_summary['delivery_charges'] > 0)
+                                                                        <span>Delivery: <strong>+{{ number_format($entry->invoice_summary['delivery_charges'], 2) }}</strong></span>
+                                                                    @endif
+                                                                    <span class="font-black text-indigo-700 dark:text-indigo-300">Grand Total: {{ number_format($entry->invoice_summary['grand_total'], 2) }}</span>
+                                                                </div>
+                                                            @endif
+                                                            @foreach ($entry->product_lines as $line)
+                                                                <div class="flex flex-col gap-1 rounded-lg border border-gray-100 bg-gray-50/70 px-3 py-2 text-gray-500 sm:flex-row sm:items-center sm:justify-between dark:border-gray-800 dark:bg-gray-800/60 dark:text-gray-400">
+                                                                    <span class="font-bold text-gray-700 dark:text-gray-300">{{ $line->product->name ?? 'Product' }}</span>
+                                                                    <span> — {{ number_format((float) $line->qty, 2) }} {{ $line->product->unit->short_name ?? '' }} × {{ number_format((float) (strtolower($entry->reference_type) === 'purchase' ? $line->price_pkr : $line->price), 2) }} = {{ number_format((float) $line->total, 2) }}</span>
+                                                                </div>
+                                                            @endforeach
+                                                        </div>
+                                                    </details>
+                                                @endif
                                             </td>
                                             <td
                                                 class="px-6 py-4 text-right text-red-600 dark:text-red-400 font-mono font-black italic">
@@ -441,6 +492,43 @@
                                     <div class="text-xs font-bold text-gray-800 dark:text-gray-200">
                                         {{ $entry->note }}
                                     </div>
+
+                                    @if ($entry->product_lines->isNotEmpty() || $entry->invoice_summary)
+                                        <details class="group w-full text-xs">
+                                            <summary class="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2.5 text-indigo-950 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50 dark:border-indigo-900/70 dark:bg-indigo-950/30 dark:text-indigo-100 dark:hover:bg-indigo-950/50">
+                                                <span class="flex min-w-0 items-center gap-2.5">
+                                                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-sm dark:bg-gray-800 dark:text-indigo-300">
+                                                        <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M20 7 12 3 4 7m16 0-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>
+                                                    </span>
+                                                    <span class="min-w-0 text-left">
+                                                        <span class="block font-black">Invoice products</span>
+                                                        <span class="block text-[10px] font-medium text-indigo-500 dark:text-indigo-300">{{ $entry->product_lines->count() }} items · tap to view</span>
+                                                    </span>
+                                                </span>
+                                                <svg class="h-4 w-4 shrink-0 text-indigo-500 transition-transform duration-200 group-open:rotate-180 dark:text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 9 6 6 6-6" /></svg>
+                                            </summary>
+                                            <div class="mt-2 space-y-1 rounded-xl border border-gray-200 bg-white p-2 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+                                                @if ($entry->invoice_summary)
+                                                    <div class="grid grid-cols-2 gap-x-4 gap-y-1 rounded-lg bg-indigo-50/70 px-3 py-2 text-[10px] text-gray-600 dark:bg-indigo-950/30 dark:text-gray-300">
+                                                        <span>Items: <strong>{{ number_format($entry->invoice_summary['subtotal'], 2) }}</strong></span>
+                                                        @if ($entry->invoice_summary['discount'] > 0)
+                                                            <span>Discount: <strong>-{{ number_format($entry->invoice_summary['discount'], 2) }}</strong></span>
+                                                        @endif
+                                                        @if ($entry->invoice_summary['delivery_charges'] > 0)
+                                                            <span>Delivery: <strong>+{{ number_format($entry->invoice_summary['delivery_charges'], 2) }}</strong></span>
+                                                        @endif
+                                                        <span class="font-black text-indigo-700 dark:text-indigo-300">Grand Total: {{ number_format($entry->invoice_summary['grand_total'], 2) }}</span>
+                                                    </div>
+                                                @endif
+                                                @foreach ($entry->product_lines as $line)
+                                                    <div class="flex flex-col gap-1 rounded-lg border border-gray-100 bg-gray-50/70 px-3 py-2 text-gray-500 sm:flex-row sm:items-center sm:justify-between dark:border-gray-800 dark:bg-gray-800/60 dark:text-gray-400">
+                                                        <span class="font-bold text-gray-700 dark:text-gray-300">{{ $line->product->name ?? 'Product' }}</span>
+                                                        <span> — {{ number_format((float) $line->qty, 2) }} {{ $line->product->unit->short_name ?? '' }} × {{ number_format((float) (strtolower($entry->reference_type) === 'purchase' ? $line->price_pkr : $line->price), 2) }} = {{ number_format((float) $line->total, 2) }}</span>
+                                                    </div>
+                                                @endforeach
+                                            </div>
+                                        </details>
+                                    @endif
 
                                     <div class="flex items-center justify-between pt-1.5 border-t border-gray-200/60 dark:border-gray-700/60 text-xs">
                                         <span class="text-gray-400 text-[10px] uppercase font-bold">Balance</span>

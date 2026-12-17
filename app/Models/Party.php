@@ -68,6 +68,13 @@ class Party extends Model
         return $netOpening + $ledgerImpact;
     }
 
+    public function isWalkInCustomerLabel(): bool
+    {
+        $normalizedName = strtolower(trim(preg_replace('/[^a-z0-9]+/i', ' ', $this->name ?? '')));
+
+        return $normalizedName === 'walk in customer';
+    }
+
     public function hasCreditLimit(): bool
     {
         return !is_null($this->credit_limit) && (float) $this->credit_limit > 0;

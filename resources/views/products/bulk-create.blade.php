@@ -14,6 +14,13 @@
         currencySymbol: '{{ $settings->currency_symbol ?? 'Rs' }}'
     })"
     @keydown.window="handleGlobalKeys($event)">
+        <div x-show="isSubmitting" x-cloak class="fixed inset-0 z-[100] flex items-center justify-center bg-gray-950/60 p-4 backdrop-blur-sm">
+            <div class="rounded-2xl bg-white px-6 py-5 text-center shadow-2xl dark:bg-gray-800">
+                <div class="mx-auto mb-3 h-9 w-9 animate-spin rounded-full border-4 border-emerald-200 border-t-emerald-600"></div>
+                <p class="text-sm font-black text-gray-800 dark:text-gray-100">Importing products</p>
+                <p class="mt-1 text-xs font-bold text-emerald-600 dark:text-emerald-400" x-text="importProgress"></p>
+            </div>
+        </div>
         <div class="max-w-[1920px] mx-auto px-2 sm:px-4 lg:px-6">
 
             <!-- Header Card -->
@@ -100,10 +107,10 @@
                         </a>
 
                         <!-- Save All Products -->
-                        <button type="button" @click="submitForm()"
+                        <button type="button" @click="submitForm()" :disabled="isSubmitting"
                             class="inline-flex items-center px-5 py-2 bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white rounded-lg text-xs font-black uppercase tracking-wider transition shadow-lg shadow-emerald-600/30">
                             <svg class="w-4 h-4 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-                            <span>Save All Products</span>
+                            <span x-text="isSubmitting ? importProgress : 'Save All Products'"></span>
                             <span class="ml-2 px-1.5 py-0.5 bg-emerald-700 text-white rounded text-[10px] font-mono">Alt+S</span>
                         </button>
                     </div>
@@ -415,9 +422,9 @@
                                 + Add Next Row (Enter)
                             </button>
 
-                            <button type="button" @click="submitForm()"
+                            <button type="button" @click="submitForm()" :disabled="isSubmitting"
                                 class="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-black uppercase tracking-wider transition shadow-md">
-                                Save Products (Alt+S)
+                                <span x-text="isSubmitting ? importProgress : 'Save Products (Alt+S)'"></span>
                             </button>
                         </div>
                     </div>
@@ -511,6 +518,8 @@
                     warehouse_id: config.defaultWarehouse,
                 },
                 rows: [],
+                isSubmitting: false,
+                importProgress: '',
                 TOTAL_COLUMNS: 14, // 0 to 13
                 showQuickCategoryModal: false,
                 newCategoryName: '',
@@ -992,6 +1001,7 @@
                 },
 
                 submitForm() {
+                    if (this.isSubmitting) return;
                     const validRows = this.rows.filter(r => r.name.trim() !== '');
                     if (validRows.length === 0) {
                         alert('Please enter at least one product name before saving.');
@@ -1019,6 +1029,17 @@
                         seen.add(sku);
                     }
 
+                    const seenBarcodes = new Set();
+                    for (const r of validRows) {
+                        const barcode = String(r.barcode || '').toLowerCase().trim();
+                        if (!barcode) continue;
+                        if (seenBarcodes.has(barcode) || this.existingBarcodes.includes(barcode)) {
+                            alert(`Duplicate barcode detected: "${r.barcode}". Please fix it before saving.`);
+                            return;
+                        }
+                        seenBarcodes.add(barcode);
+                    }
+
                     // Default blank prices to 0, allow 0, 1, or any non-negative price
                     for (const r of validRows) {
                         const raw = (r.sale_price === null || r.sale_price === undefined) ? '' : String(r.sale_price).trim();
@@ -1033,9 +1054,60 @@
                         }
                     }
 
-                    // Wait for Alpine to flush any auto-generated SKUs and defaulted 0 prices into the DOM before submitting
-                    this.$nextTick(() => {
-                        document.getElementById('bulkForm').submit();
+                    // Send small JSON batches so PHP's max_input_vars limit cannot truncate
+                    // large sheets. Each batch is validated and committed transactionally.
+                    this.$nextTick(async () => {
+                        const batchSize = 40;
+                        const batchCount = Math.ceil(validRows.length / batchSize);
+                        let importedCount = 0;
+                        const form = document.getElementById('bulkForm');
+                        const csrfToken = form.querySelector('input[name="_token"]').value;
+                        this.isSubmitting = true;
+
+                        try {
+                            for (let offset = 0; offset < validRows.length; offset += batchSize) {
+                                const batchNumber = Math.floor(offset / batchSize) + 1;
+                                this.importProgress = `Saving ${batchNumber}/${batchCount}`;
+                                const rows = validRows.slice(offset, offset + batchSize).map(row => ({
+                                    name: row.name,
+                                    sku: row.sku,
+                                    barcode: row.barcode,
+                                    category_id: row.category_id,
+                                    brand_id: row.brand_id,
+                                    unit_id: row.unit_id,
+                                    sale_price: row.sale_price,
+                                    wholesale_price: row.wholesale_price,
+                                    retail_price: row.retail_price,
+                                    dealer_price: row.dealer_price,
+                                    opening_stock_qty: row.opening_stock_qty,
+                                    opening_stock_rate: row.opening_stock_rate,
+                                    warehouse_id: row.warehouse_id,
+                                    alert_quantity: row.alert_quantity,
+                                }));
+
+                                const response = await fetch(form.action, {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/json',
+                                        'Accept': 'application/json',
+                                        'X-CSRF-TOKEN': csrfToken,
+                                    },
+                                    body: JSON.stringify({ rows }),
+                                });
+                                const result = await response.json();
+                                if (!response.ok || !result.success) {
+                                    throw new Error(`Batch ${batchNumber}/${batchCount} failed. ${importedCount} product(s) were already saved. ${result.message || 'The server rejected this batch.'}`);
+                                }
+                                importedCount += Number(result.created_count || 0);
+                            }
+
+                            alert(`Successfully added ${importedCount} products.`);
+                            window.location.href = '{{ route('products.index') }}';
+                        } catch (error) {
+                            alert(error.message || 'Product import stopped. Please retry the remaining products.');
+                            this.isSubmitting = false;
+                            this.importProgress = '';
+                        }
                     });
                 }
             };

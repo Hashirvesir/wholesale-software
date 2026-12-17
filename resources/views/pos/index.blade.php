@@ -142,7 +142,7 @@
                                         @input="customerDropdownOpen = true"
                                         @keydown="handleCustomerKey($event)"
                                         class="w-full text-xs font-semibold rounded-lg border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:border-emerald-500 focus:ring-emerald-500 pr-16 shadow-sm transition"
-                                        placeholder="Search customer by name or phone (F2)..." autocomplete="off" />
+                                        placeholder="{{ $settings->allow_cross_party_transactions ? 'Search customer or vendor by name or phone (F2)...' : 'Search customer by name or phone (F2)...' }}" autocomplete="off" />
 
                                     <div class="absolute right-2 top-2 flex items-center gap-1">
                                         <button type="button" x-show="customerSearch"
@@ -174,6 +174,7 @@
                                             <div>
                                                 <div class="font-bold text-gray-800 dark:text-gray-100 uppercase" x-text="c.name"></div>
                                                 <div class="text-[10px] text-gray-500 dark:text-gray-400" x-text="c.phone || 'No phone'"></div>
+                                                <div class="text-[9px] font-bold uppercase text-emerald-600 dark:text-emerald-400" x-text="c.type"></div>
                                             </div>
                                             <div class="text-right">
                                                 <div class="font-black text-xs"
@@ -568,6 +569,17 @@
                                 <span class="font-black text-gray-800 dark:text-gray-200">
                                     <span x-text="currency"></span> <span x-text="formatNumber(subtotal())"></span>
                                 </span>
+                            </div>
+
+                            <div class="flex items-center justify-between gap-3 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 dark:border-gray-700 dark:bg-gray-900/50">
+                                <label for="pos_delivery_charges" class="text-xs font-bold text-gray-600 dark:text-gray-300">Delivery Charges:</label>
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs font-bold text-gray-500" x-text="currency"></span>
+                                    <input id="pos_delivery_charges" type="number" min="0" step="0.01"
+                                        x-model.number="delivery_charges" @input="recalculate()"
+                                        class="w-28 rounded-lg border-gray-300 py-1.5 text-right text-sm font-bold text-indigo-600 focus:border-indigo-500 focus:ring-indigo-500 dark:border-gray-600 dark:bg-gray-800 dark:text-indigo-300"
+                                        placeholder="0.00" />
+                                </div>
                             </div>
 
                             <!-- Discount Input with Quick Buttons -->
@@ -1178,6 +1190,7 @@
                 // Cart Items
                 items: [],
                 discount_amount: 0,
+                delivery_charges: 0,
                 cashTendered: 0,
                 invoice_note: '',
 
@@ -1970,6 +1983,7 @@
                     if (confirm('Are you sure you want to clear the entire cart?')) {
                         this.items = [];
                         this.discount_amount = 0;
+                        this.delivery_charges = 0;
                         this.cashTendered = 0;
                         this.invoice_note = '';
                         this.recalculate();
@@ -1989,7 +2003,8 @@
                 },
 
                 grandTotal() {
-                    return Math.max(0, this.subtotal() - (parseFloat(this.discount_amount) || 0));
+                    return Math.max(0, this.subtotal() - (parseFloat(this.discount_amount) || 0))
+                        + Math.max(0, parseFloat(this.delivery_charges) || 0);
                 },
 
                 totalPaid() {
@@ -2078,6 +2093,7 @@
                         warehouse_id: this.warehouse_id,
                         items: JSON.parse(JSON.stringify(this.items)),
                         discount_amount: this.discount_amount,
+                        delivery_charges: this.delivery_charges,
                         grand_total: this.grandTotal(),
                         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                     };
@@ -2088,6 +2104,7 @@
                     // Reset cart for next customer
                     this.items = [];
                     this.discount_amount = 0;
+                    this.delivery_charges = 0;
                     this.cashTendered = 0;
                     this.resetToWalkIn();
                     this.recalculate();
@@ -2106,6 +2123,7 @@
                     this.warehouse_id = h.warehouse_id;
                     this.items = JSON.parse(JSON.stringify(h.items));
                     this.discount_amount = h.discount_amount;
+                    this.delivery_charges = parseFloat(h.delivery_charges) || 0;
                     this.recalculate();
 
                     this.heldCarts.splice(idx, 1);
@@ -2154,6 +2172,7 @@
                         })),
                         payments: this.payments.filter(p => p.amount > 0),
                         discount_amount: this.discount_amount,
+                        delivery_charges: this.delivery_charges,
                         total_amount: this.grandTotal(),
                         note: this.invoice_note
                     };
@@ -2265,6 +2284,7 @@
                                 warehouse_id: this.warehouse_id,
                                 subtotal: this.subtotal(),
                                 discount_amount: parseFloat(this.discount_amount) || 0,
+                                delivery_charges: parseFloat(this.delivery_charges) || 0,
                                 total_amount: netTotal,
                                 paid_amount: totalPaid,
                                 balance_due: billDue,
@@ -2322,15 +2342,19 @@
                             <hr/>
                             <table>${itemsHtml}</table>
                             <hr/>
-                            ${parseFloat(sale.discount_amount || 0) > 0 ? `
+                            ${(parseFloat(sale.discount_amount || 0) > 0 || parseFloat(sale.delivery_charges || 0) > 0) ? `
                                 <div style="display:flex; justify-content:space-between;">
                                     <span>Subtotal:</span>
                                     <span>${this.currency} ${parseFloat(sale.subtotal || sale.total_amount).toFixed(2)}</span>
                                 </div>
-                                <div style="display:flex; justify-content:space-between;">
+                                ${parseFloat(sale.discount_amount || 0) > 0 ? `<div style="display:flex; justify-content:space-between;">
                                     <span>Discount:</span>
                                     <span>- ${this.currency} ${parseFloat(sale.discount_amount).toFixed(2)}</span>
-                                </div>
+                                </div>` : ''}
+                                ${parseFloat(sale.delivery_charges || 0) > 0 ? `<div style="display:flex; justify-content:space-between;">
+                                    <span>Delivery Charges:</span>
+                                    <span>+ ${this.currency} ${parseFloat(sale.delivery_charges).toFixed(2)}</span>
+                                </div>` : ''}
                             ` : ''}
                             <div style="display:flex; justify-content:space-between;" class="bold">
                                 <span>TOTAL:</span>
@@ -2378,6 +2402,7 @@
                     this.showSuccessModal = false;
                     this.items = [];
                     this.discount_amount = 0;
+                    this.delivery_charges = 0;
                     this.cashTendered = 0;
                     this.invoice_note = '';
                     this.resetToWalkIn();

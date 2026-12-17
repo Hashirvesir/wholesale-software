@@ -8,7 +8,7 @@
         <strong>As of:</strong> {{ \Carbon\Carbon::parse($asOfDate)->format('d-m-Y') }}
     </div>
 
-    @foreach ([['title' => 'Receivables (Customers)', 'rows' => $receivables], ['title' => 'Payables (Vendors & Cargo)', 'rows' => $payables]] as $section)
+    @foreach ([['title' => 'Receivables (Sales / Repair Parties)', 'rows' => $receivables], ['title' => 'Payables (Purchase / Cargo Parties)', 'rows' => $payables]] as $section)
         <h4 style="text-transform: uppercase; font-size: 13px; margin-bottom: 8px;">{{ $section['title'] }}</h4>
         <table>
             <thead>

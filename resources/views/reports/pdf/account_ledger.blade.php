@@ -54,8 +54,8 @@
                     <td>{{ $entry->reference_type == 'repair' ? 'REP-' . $entry->reference_id : $entry->reference_type . '-' . $entry->reference_id }}</td>
                     <td>
                         {{ $entry->note ?: ($entry->description ?: $entry->contra_account_name) }}
-                        @if ($entry->party)
-                            <br><small>Party: {{ $entry->party->name }}</small>
+                        @if ($entry->report_party)
+                            <br><small>Party: {{ $entry->report_party->name }}</small>
                         @endif
                     </td>
                     <td class="text-right">{{ $entry->debit > 0 ? number_format($entry->debit, 2) : '-' }}</td>

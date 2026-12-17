@@ -280,8 +280,8 @@
                                                 $isPurchase = $alloc->allocatable_type === \App\Models\Purchase::class;
                                                 
                                                 $refNo = $isRepair ? ($item->order_no ?? 'REP #'.$alloc->allocatable_id) : ($isSale ? ('INV-'.str_pad($item->id ?? $alloc->allocatable_id, 5, '0', STR_PAD_LEFT)) : ('BILL-'.str_pad($item->id ?? $alloc->allocatable_id, 5, '0', STR_PAD_LEFT)));
-                                                $total = $isRepair ? ($item->total_amount ?? 0) : ($item ? ($item->total_amount - $item->discount_amount) : 0);
-                                                $remDue = $isRepair ? ($item->balance_amount ?? 0) : ($item ? max(0, ($item->total_amount - $item->discount_amount) - $item->paid_amount) : 0);
+                                                $total = $isRepair ? ($item->total_amount ?? 0) : ($item ? ($isSale ? $item->total_amount : $item->total_amount - $item->discount_amount) : 0);
+                                                $remDue = $isRepair ? ($item->balance_amount ?? 0) : ($item ? max(0, ($isSale ? $item->total_amount : $item->total_amount - $item->discount_amount) - $item->paid_amount) : 0);
                                                 $viewUrl = $isRepair ? route('repairs.show', $alloc->allocatable_id) : ($isSale ? route('sales.show', $alloc->allocatable_id) : route('purchases.show', $alloc->allocatable_id));
                                             @endphp
                                             <tr class="hover:bg-gray-50 dark:hover:bg-gray-900/30">

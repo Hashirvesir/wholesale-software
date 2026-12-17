@@ -51,13 +51,13 @@
                             <!-- Vendor -->
                             <div class="md:col-span-1">
                                 <label class="block text-xs font-black uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
-                                    Vendor *
+                                    {{ $settings->allow_cross_party_transactions ? 'Vendor / Customer *' : 'Vendor *' }}
                                 </label>
                                 <div class="relative" @click.away="vendorOpen = false">
                                     <input type="text" x-model="vendorSearch" @focus="vendorOpen = true"
                                         @input="vendorOpen = true" @keydown="handleVendorKey($event)"
                                         class="block w-full border-gray-300 dark:border-gray-600 dark:bg-gray-900 dark:text-gray-100 focus:border-primary-500 focus:ring-primary-500 rounded-xl shadow-sm text-xs font-bold transition"
-                                        placeholder="Search vendor..." autocomplete="off">
+                                        placeholder="{{ $settings->allow_cross_party_transactions ? 'Search vendor or customer...' : 'Search vendor...' }}" autocomplete="off">
 
                                     <input type="hidden" name="party_id" :value="party_id">
 
@@ -73,6 +73,8 @@
                                                             x-text="vendor.name"></span>
                                                         <span class="text-gray-500 text-[10px]"
                                                             x-text="vendor.phone || 'No Phone'"></span>
+                                                        <span class="ml-1 text-[9px] font-bold uppercase text-primary-600 dark:text-primary-400"
+                                                            x-text="vendor.type"></span>
                                                     </div>
                                                     <span class="font-black whitespace-nowrap ml-2 text-xs"
                                                         :class="vendor.current_balance >= 0 ? 'text-red-500' : 'text-emerald-500'">

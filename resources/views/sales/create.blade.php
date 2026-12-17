@@ -73,14 +73,14 @@
                         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
                             <!-- Customer -->
                             <div>
-                                <x-input-label for="party_id" :value="__('Customer')" />
+                                <x-input-label for="party_id" :value="$settings->allow_cross_party_transactions ? __('Customer / Vendor') : __('Customer')" />
                                 <div class="relative" @click.away="customerOpen = false">
                                     <input type="text" x-model="customerSearch"
                                         @focus="customerOpen = true; $event.target.select()"
                                         @click="customerOpen = true; $event.target.select()"
                                         @input="customerOpen = true" @keydown="handleCustomerKey($event)"
                                         class="block mt-1 w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-primary-500 dark:focus:border-primary-600 focus:ring-primary-500 dark:focus:ring-primary-600 rounded-md shadow-sm transition"
-                                        placeholder="Search customer..." autocomplete="off" required>
+                                        placeholder="{{ $settings->allow_cross_party_transactions ? 'Search customer or vendor...' : 'Search customer...' }}" autocomplete="off" required>
 
                                     <input type="hidden" name="party_id" :value="party_id">
 
@@ -98,6 +98,8 @@
                                                             x-text="customer.name"></span>
                                                         <span class="text-gray-500 dark:text-[10px]"
                                                             x-text="customer.phone || 'No Phone'"></span>
+                                                        <span class="ml-1 text-[9px] font-bold uppercase text-primary-600 dark:text-primary-400"
+                                                            x-text="customer.type"></span>
                                                     </div>
                                                     <span class="font-bold whitespace-nowrap ml-2"
                                                         :class="customer.current_balance >= 0 ? 'text-red-500' :
@@ -495,6 +497,12 @@
                                         class="block mt-1 w-full text-red-600 font-bold" type="number"
                                         step="0.01" min="0" name="discount_amount" placeholder="0.00" />
                                 </div>
+                                <div>
+                                    <x-input-label for="delivery_charges" :value="__('Delivery Charges')" />
+                                    <x-text-input id="delivery_charges" x-model.number="delivery_charges"
+                                        class="block mt-1 w-full font-bold text-indigo-600 dark:text-indigo-400" type="number"
+                                        step="0.01" min="0" name="delivery_charges" placeholder="0.00" />
+                                </div>
                             </div>
                             <div
                                 class="bg-primary-50 dark:bg-primary-900/30 p-8 rounded-2xl border-2 border-primary-100 dark:border-primary-800/50 flex flex-col justify-center shadow-inner relative overflow-hidden">
@@ -530,6 +538,10 @@
                                         class="text-red-500 dark:text-rose-400 font-black uppercase tracking-widest text-xs opacity-70">Discount:</span>
                                     <span class="text-sm font-bold text-red-500"
                                         x-text="'- ' + currency + ' ' + formatNumber(discount_amount || 0)"></span>
+                                </div>
+                                <div class="flex justify-between items-center mb-4 text-indigo-600 dark:text-indigo-400">
+                                    <span class="font-black uppercase tracking-widest text-xs opacity-70">Delivery Charges:</span>
+                                    <span class="text-sm font-bold" x-text="'+ ' + currency + ' ' + formatNumber(delivery_charges || 0)"></span>
                                 </div>
                                 <div
                                     class="flex justify-between items-center mb-4 border-t border-primary-100 dark:border-primary-800/50 pt-2">
@@ -649,6 +661,7 @@
                     amount: 0
                 }],
                 discount_amount: {{ isset($quotation) && $quotation ? (float)$quotation->discount_amount : 0 }},
+                delivery_charges: 0,
                 items: @json($initialItems),
                 products: @json($products),
                 customers: @json($customers),
@@ -864,7 +877,7 @@
                 },
 
                 calculateGrandTotal() {
-                    return Math.max(0, this.calculateSubtotal() - (this.discount_amount || 0));
+                    return Math.max(0, this.calculateSubtotal() - (this.discount_amount || 0)) + (parseFloat(this.delivery_charges) || 0);
                 },
 
                 calculateTotalQty() {
@@ -1177,6 +1190,7 @@
                                 amount: parseFloat(p.amount) || 0
                             })),
                             discount_amount: parseFloat(this.discount_amount) || 0,
+                            delivery_charges: parseFloat(this.delivery_charges) || 0,
                             total_amount: grandTotal,
                             note: document.querySelector('textarea[name="note"]')?.value || ''
                         };
@@ -1201,6 +1215,7 @@
                                 lastPrice: null
                             }];
                             this.discount_amount = 0;
+                            this.delivery_charges = 0;
                             this.payments = [{ account_id: '', amount: 0 }];
                             if (document.querySelector('textarea[name="note"]')) {
                                 document.querySelector('textarea[name="note"]').value = '';

@@ -16,6 +16,7 @@ use App\Models\Setting;
 use App\Traits\TracksActivity;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
@@ -77,7 +78,14 @@ class SaleController extends Controller implements HasMiddleware
 
     public function create(Request $request)
     {
-        $customers = Party::where('type', 'customer')->get()->map(function($customer) {
+        $settings = Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['customer', 'vendor'] : ['customer'];
+        $customers = Party::whereIn('type', $allowedPartyTypes)->get()
+            ->filter(fn ($party) => !$settings?->walk_in_customer_id
+                || !$party->isWalkInCustomerLabel()
+                || (int) $party->id === (int) $settings->walk_in_customer_id)
+            ->values()
+            ->map(function($customer) {
             $customer->current_balance = (float)$customer->getCurrentBalance();
             $customer->credit_limit = (float)($customer->credit_limit ?? 0);
             $customer->credit_days = (int)($customer->credit_days ?? 0);
@@ -103,8 +111,6 @@ class SaleController extends Controller implements HasMiddleware
             ->where('status', true)
             ->get();
 
-        $settings = \App\Models\Setting::first();
-
         $quotation = null;
         if ($request->filled('from_quotation')) {
             $quotation = \App\Models\Quotation::with('items.product')->find($request->from_quotation);
@@ -117,15 +123,19 @@ class SaleController extends Controller implements HasMiddleware
 
     public function store(Request $request)
     {
+        $settings = Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['customer', 'vendor'] : ['customer'];
         if (auth()->user()?->warehouse_id) {
             $request->merge(['warehouse_id' => auth()->user()->warehouse_id]);
         }
 
         $request->validate([
-            'party_id' => 'required|exists:parties,id',
+            'party_id' => ['required', Rule::exists('parties', 'id')->where(fn ($query) => $query->whereIn('type', $allowedPartyTypes))],
             'warehouse_id' => 'required|exists:warehouses,id',
             'salesman_id' => 'nullable|exists:salesmen,id',
             'date' => 'required|date',
+            'discount_amount' => 'nullable|numeric|min:0',
+            'delivery_charges' => 'nullable|numeric|min:0',
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.qty' => 'required|numeric|min:0.01',
@@ -134,6 +144,23 @@ class SaleController extends Controller implements HasMiddleware
             'payments.*.account_id' => 'nullable|exists:chart_of_accounts,id',
             'payments.*.amount' => 'nullable|numeric|min:0',
         ]);
+
+        if ($settings?->walk_in_customer_id) {
+            $selectedParty = Party::findOrFail($request->party_id);
+            if ($selectedParty->isWalkInCustomerLabel() && (int) $selectedParty->id !== (int) $settings->walk_in_customer_id) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'party_id' => 'Use the configured Walk-In Customer record for sales.',
+                ]);
+            }
+        }
+
+        $subtotal = round(collect($request->items)->sum(fn ($item) => round((float) $item['qty'] * (float) $item['price'], 2)), 2);
+        $discount = round((float) ($request->discount_amount ?? 0), 2);
+        $deliveryCharges = round((float) ($request->delivery_charges ?? 0), 2);
+        if ($discount > $subtotal) {
+            return back()->withInput()->withErrors(['discount_amount' => 'Discount cannot exceed the sale subtotal.']);
+        }
+        $grandTotal = round(max(0, $subtotal - $discount) + $deliveryCharges, 2);
 
         // Custom validation for unique Product + Rate combinations
         $combinations = [];
@@ -158,28 +185,19 @@ class SaleController extends Controller implements HasMiddleware
         // bypassed.
         $settings = \App\Models\Setting::first();
         if ($settings && $settings->walk_in_customer_id && $request->party_id == $settings->walk_in_customer_id) {
-            $subtotal = collect($request->items)->sum(fn ($item) => round($item['qty'] * $item['price'], 2));
-            $total = max(0, $subtotal - ($request->discount_amount ?? 0));
             $totalPaid = collect($request->payments ?? [])->sum(fn ($payment) => (float) ($payment['amount'] ?? 0));
 
-            if ($totalPaid + 0.01 < $total) {
+            if ($totalPaid + 0.01 < $grandTotal) {
                 return back()->withInput()->withErrors(['error' => 'Walk-In Customer sales must be paid in full — no credit allowed.']);
             }
         }
 
-        $saleTxn = function () use ($request) {
+        $saleTxn = function () use ($request, $discount, $deliveryCharges, $grandTotal) {
             $payments = collect($request->payments ?? [])
                 ->filter(fn ($payment) => (float) ($payment['amount'] ?? 0) > 0)
                 ->values()
                 ->all();
-            // Calculate gross total
-            $subtotal = 0;
-            foreach ($request->items as $item) {
-                $subtotal += round($item['qty'] * $item['price'], 2);
-            }
-
-            $discount = $request->discount_amount ?? 0;
-            $total = max(0, $subtotal - $discount);
+            $total = $grandTotal;
 
             // Create Sale
             $party = Party::findOrFail($request->party_id);
@@ -207,6 +225,7 @@ class SaleController extends Controller implements HasMiddleware
                 'date' => $request->date,
                 'total_amount' => $total,
                 'discount_amount' => $discount,
+                'delivery_charges' => $deliveryCharges,
                 'paid_amount' => $invoicePaidAmount,
                 'note' => $request->note . ($advanceUsed > 0 ? " (Covered by Advance: " . $party->currency . " " . number_format($advanceUsed, 2) . ")" : ""),
             ]);
@@ -377,12 +396,26 @@ class SaleController extends Controller implements HasMiddleware
 
     public function edit(Sale $sale)
     {
+        $settings = Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['customer', 'vendor'] : ['customer'];
         $userWarehouseId = auth()->user()?->warehouse_id;
         if ($userWarehouseId && $sale->warehouse_id != $userWarehouseId) {
             abort(403, 'Unauthorized. You do not have access to sales from this shop/warehouse.');
         }
+        if (\App\Models\SalesReturn::where('sale_id', $sale->id)->exists()) {
+            return redirect()->route('sales.show', $sale)
+                ->with('error', 'This sale cannot be edited because it already has a sales return.');
+        }
 
-        $customers = Party::where('type', 'customer')->get()->map(function($customer) use ($sale) {
+        $customers = Party::where(function ($query) use ($allowedPartyTypes, $sale) {
+            $query->whereIn('type', $allowedPartyTypes)->orWhere('id', $sale->party_id);
+        })->get()
+            ->filter(fn ($party) => !$settings?->walk_in_customer_id
+                || !$party->isWalkInCustomerLabel()
+                || (int) $party->id === (int) $settings->walk_in_customer_id
+                || (int) $party->id === (int) $sale->party_id)
+            ->values()
+            ->map(function($customer) use ($sale) {
             $balance = $customer->getCurrentBalance();
             if ($customer->id == $sale->party_id) {
                 // Subtract current sale's impact to show actual "Previous" balance
@@ -407,6 +440,8 @@ class SaleController extends Controller implements HasMiddleware
         $mappedItems = $sale->items->map(function ($item) {
             return [
                 'product_id' => $item->product_id,
+                'original_product_id' => $item->product_id,
+                'original_qty' => (float) $item->qty,
                 'search' => $item->product->name . ' (' . $item->product->sku . ')',
                 'open' => false,
                 'qty' => (float)$item->qty,
@@ -416,6 +451,10 @@ class SaleController extends Controller implements HasMiddleware
                 'lastPrice' => null,
             ];
         });
+        $originalStockItems = $sale->items->map(fn ($item) => [
+            'product_id' => $item->product_id,
+            'qty' => (float) $item->qty,
+        ])->values();
         
         $paymentAccounts = ChartOfAccount::where('type', 'Asset')
             ->whereNotIn('name', ['Inventory', 'Accounts Receivable'])
@@ -423,37 +462,51 @@ class SaleController extends Controller implements HasMiddleware
             ->get();
 
         $existingSplits = $sale->paymentSplits;
+        $allocatedPaymentAmount = (float) \App\Models\PaymentAllocation::where('allocatable_type', Sale::class)
+            ->where('allocatable_id', $sale->id)
+            ->sum('amount');
         if ($existingSplits->isEmpty() && $sale->paid_amount > 0 && $sale->account_id) {
             // Legacy record paid before split payments existed - seed one row from the old fields
-            $mappedPayments = [['account_id' => $sale->account_id, 'amount' => (float) $sale->paid_amount]];
+            $mappedPayments = [['account_id' => $sale->account_id, 'amount' => max(0, (float) $sale->paid_amount - $allocatedPaymentAmount)]];
         } else {
             $mappedPayments = $existingSplits->map(fn ($split) => [
                 'account_id' => $split->account_id,
                 'amount' => (float) $split->amount,
             ])->values()->all();
         }
+        $mappedDirectPaymentAmount = (float) collect($mappedPayments)->sum('amount');
+        $preservedPaidAmount = max(0, (float) $sale->paid_amount - $mappedDirectPaymentAmount);
 
-        $settings = \App\Models\Setting::first();
         $salesmen = \App\Models\Salesman::all();
 
-        return view('sales.edit', compact('sale', 'customers', 'warehouses', 'products', 'mappedItems', 'paymentAccounts', 'mappedPayments', 'settings', 'salesmen'));
+        return view('sales.edit', compact('sale', 'customers', 'warehouses', 'products', 'mappedItems', 'originalStockItems', 'paymentAccounts', 'mappedPayments', 'preservedPaidAmount', 'settings', 'salesmen'));
     }
 
     public function update(Request $request, Sale $sale)
     {
+        $settings = Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['customer', 'vendor'] : ['customer'];
         $userWarehouseId = auth()->user()?->warehouse_id;
         if ($userWarehouseId && $sale->warehouse_id != $userWarehouseId) {
             abort(403, 'Unauthorized. You do not have access to sales from this shop/warehouse.');
+        }
+        if (\App\Models\SalesReturn::where('sale_id', $sale->id)->exists()) {
+            return redirect()->route('sales.show', $sale)
+                ->with('error', 'This sale cannot be edited because it already has a sales return.');
         }
         if ($userWarehouseId) {
             $request->merge(['warehouse_id' => $userWarehouseId]);
         }
 
         $request->validate([
-            'party_id' => 'required|exists:parties,id',
+            'party_id' => ['required', Rule::exists('parties', 'id')->where(fn ($query) => $query->where(function ($partyQuery) use ($allowedPartyTypes, $sale) {
+                $partyQuery->whereIn('type', $allowedPartyTypes)->orWhere('id', $sale->party_id);
+            }))],
             'warehouse_id' => 'required|exists:warehouses,id',
             'salesman_id' => 'nullable|exists:salesmen,id',
             'date' => 'required|date',
+            'discount_amount' => 'nullable|numeric|min:0',
+            'delivery_charges' => 'nullable|numeric|min:0',
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.qty' => 'required|numeric|min:0.01',
@@ -463,14 +516,52 @@ class SaleController extends Controller implements HasMiddleware
             'payments.*.amount' => 'nullable|numeric|min:0',
         ]);
 
-        // Walk-In Customer: same full-payment-only rule as store() (warehouse stays changeable).
-        $settings = \App\Models\Setting::first();
-        if ($settings && $settings->walk_in_customer_id && $request->party_id == $settings->walk_in_customer_id) {
-            $subtotal = collect($request->items)->sum(fn ($item) => round($item['qty'] * $item['price'], 2));
-            $total = max(0, $subtotal - ($request->discount_amount ?? 0));
-            $totalPaid = collect($request->payments ?? [])->sum(fn ($payment) => (float) ($payment['amount'] ?? 0));
+        if ($settings?->walk_in_customer_id) {
+            $selectedParty = Party::findOrFail($request->party_id);
+            if ($selectedParty->isWalkInCustomerLabel()
+                && (int) $selectedParty->id !== (int) $settings->walk_in_customer_id
+                && (int) $selectedParty->id !== (int) $sale->party_id) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'party_id' => 'Use the configured Walk-In Customer record for sales.',
+                ]);
+            }
+        }
 
-            if ($totalPaid + 0.01 < $total) {
+        $subtotal = round(collect($request->items)->sum(fn ($item) => round((float) $item['qty'] * (float) $item['price'], 2)), 2);
+        $discount = round((float) ($request->discount_amount ?? 0), 2);
+        $deliveryCharges = round((float) ($request->delivery_charges ?? 0), 2);
+        if ($discount > $subtotal) {
+            return back()->withInput()->withErrors(['discount_amount' => 'Discount cannot exceed the sale subtotal.']);
+        }
+        $newNetTotal = round(max(0, $subtotal - $discount) + $deliveryCharges, 2);
+
+        $allocatedPaidAmount = (float) \App\Models\PaymentAllocation::where('allocatable_type', Sale::class)
+            ->where('allocatable_id', $sale->id)
+            ->sum('amount');
+        $existingSplits = PaymentSplit::where('reference_type', 'sale')->where('reference_id', $sale->id)->get();
+        $oldDirectPaymentAmount = (float) $existingSplits->sum('amount');
+        if ($existingSplits->isEmpty() && $sale->paid_amount > 0 && $sale->account_id) {
+            $oldDirectPaymentAmount = max(0, (float) $sale->paid_amount - $allocatedPaidAmount);
+        }
+        $advanceAppliedAmount = max(0, (float) $sale->paid_amount - $oldDirectPaymentAmount - $allocatedPaidAmount);
+        $preservedPaidAmount = $allocatedPaidAmount + $advanceAppliedAmount;
+
+        $hasPaymentsOnSale = (float) $sale->paid_amount > 0.009 || $oldDirectPaymentAmount > 0.009 || $allocatedPaidAmount > 0.009;
+        if ((int) $request->party_id !== (int) $sale->party_id && $hasPaymentsOnSale) {
+            return back()->withInput()->withErrors(['party_id' => 'The customer cannot be changed because payments or an advance are already linked to this sale.']);
+        }
+
+        $requestedDirectPayments = collect($request->payments ?? [])
+            ->sum(fn ($payment) => (float) ($payment['amount'] ?? 0));
+        if ($requestedDirectPayments + $preservedPaidAmount > $newNetTotal + 0.001) {
+            return back()->withInput()->withErrors(['payments' => 'Payments already applied to this sale cannot exceed the updated invoice total.']);
+        }
+
+        // Walk-In Customer: same full-payment-only rule as store() (warehouse stays changeable).
+        if ($settings && $settings->walk_in_customer_id && $request->party_id == $settings->walk_in_customer_id) {
+            $totalPaid = $requestedDirectPayments + $preservedPaidAmount;
+
+            if ($totalPaid + 0.01 < $newNetTotal) {
                 return back()->withInput()->withErrors(['error' => 'Walk-In Customer sales must be paid in full — no credit allowed.']);
             }
         }
@@ -494,7 +585,7 @@ class SaleController extends Controller implements HasMiddleware
 
         $oldData = $sale->load('items')->toArray();
 
-        $updateTxn = function () use ($request, $sale) {
+        $updateTxn = function () use ($request, $sale, $preservedPaidAmount, $newNetTotal, $discount, $deliveryCharges) {
             $payments = collect($request->payments ?? [])
                 ->filter(fn ($payment) => (float) ($payment['amount'] ?? 0) > 0)
                 ->values()
@@ -517,14 +608,7 @@ class SaleController extends Controller implements HasMiddleware
             LedgerEntry::where('reference_type', 'sale')->where('reference_id', $sale->id)->delete();
             PaymentSplit::where('reference_type', 'sale')->where('reference_id', $sale->id)->delete();
 
-            // Calculate new total
-            $subtotal = 0;
-            foreach ($request->items as $item) {
-                $subtotal += round($item['qty'] * $item['price'], 2);
-            }
-
-            $discount = $request->discount_amount ?? 0;
-            $total = max(0, $subtotal - $discount);
+            $total = $newNetTotal;
 
             // Update Sale
             $sale->update([
@@ -535,7 +619,8 @@ class SaleController extends Controller implements HasMiddleware
                 'date' => $request->date,
                 'total_amount' => $total,
                 'discount_amount' => $discount,
-                'paid_amount' => collect($payments)->sum('amount'),
+                'delivery_charges' => $deliveryCharges,
+                'paid_amount' => $preservedPaidAmount + collect($payments)->sum('amount'),
                 'note' => $request->note,
             ]);
 

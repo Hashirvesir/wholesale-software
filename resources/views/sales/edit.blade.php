@@ -38,14 +38,14 @@
                         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
                             <!-- Customer -->
                             <div>
-                                <x-input-label for="party_id" :value="__('Customer')" />
+                                <x-input-label for="party_id" :value="$settings->allow_cross_party_transactions ? __('Customer / Vendor') : __('Customer')" />
                                 <div class="relative" @click.away="customerOpen = false">
                                     <input type="text" x-model="customerSearch"
                                         @focus="customerOpen = true; $event.target.select()"
                                         @click="customerOpen = true; $event.target.select()"
                                         @input="customerOpen = true" @keydown="handleCustomerKey($event)"
                                         class="block mt-1 w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-primary-500 dark:focus:border-primary-600 focus:ring-primary-500 dark:focus:ring-primary-600 rounded-md shadow-sm transition"
-                                        placeholder="Search customer..." autocomplete="off" required>
+                                        placeholder="{{ $settings->allow_cross_party_transactions ? 'Search customer or vendor...' : 'Search customer...' }}" autocomplete="off" required>
 
                                     <input type="hidden" name="party_id" :value="party_id">
 
@@ -63,6 +63,8 @@
                                                             x-text="customer.name"></span>
                                                         <span class="text-gray-500 dark:text-[10px]"
                                                             x-text="customer.phone || 'No Phone'"></span>
+                                                        <span class="ml-1 text-[9px] font-bold uppercase text-primary-600 dark:text-primary-400"
+                                                            x-text="customer.type"></span>
                                                     </div>
                                                     <span class="font-bold whitespace-nowrap ml-2"
                                                         :class="customer.current_balance >= 0 ? 'text-red-500' :
@@ -373,6 +375,13 @@
                                         <x-input-label
                                             :value="__('Payment (Optional, split across accounts)')" />
                                     </div>
+                                    <template x-if="preservedPaidAmount > 0">
+                                        <p class="mt-1 rounded-lg border border-indigo-100 bg-indigo-50 px-3 py-2 text-[10px] font-bold text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                            Previously applied payments / advance:
+                                            <span x-text="currency + ' ' + formatNumber(preservedPaidAmount)"></span>
+                                            <span class="font-medium">(preserved when saving)</span>
+                                        </p>
+                                    </template>
                                     <template x-if="isWalkIn()">
                                         <p class="mt-1 text-[10px] font-bold text-primary-500 uppercase tracking-widest">
                                             Walk-In Customer: total payment must cover the full amount, no credit allowed</p>
@@ -416,6 +425,12 @@
                                         class="block mt-1 w-full text-red-600 font-bold" type="number"
                                         step="0.01" min="0" name="discount_amount" placeholder="0.00" />
                                 </div>
+                                <div>
+                                    <x-input-label for="delivery_charges" :value="__('Delivery Charges')" />
+                                    <x-text-input id="delivery_charges" x-model.number="delivery_charges"
+                                        class="block mt-1 w-full font-bold text-indigo-600 dark:text-indigo-400" type="number"
+                                        step="0.01" min="0" name="delivery_charges" placeholder="0.00" />
+                                </div>
                             </div>
                             <div
                                 class="bg-primary-50 dark:bg-primary-900/30 p-8 rounded-2xl border-2 border-primary-100 dark:border-primary-800/50 flex flex-col justify-center shadow-inner relative overflow-hidden">
@@ -451,6 +466,10 @@
                                         class="font-black uppercase tracking-widest text-xs opacity-70">Discount:</span>
                                     <span class="text-sm font-bold"
                                         x-text="'- ' + currency + ' ' + formatNumber(discount_amount || 0)"></span>
+                                </div>
+                                <div class="flex justify-between items-center mb-4 text-indigo-600 dark:text-indigo-400">
+                                    <span class="font-black uppercase tracking-widest text-xs opacity-70">Delivery Charges:</span>
+                                    <span class="text-sm font-bold" x-text="'+ ' + currency + ' ' + formatNumber(delivery_charges || 0)"></span>
                                 </div>
                                 <div
                                     class="flex justify-between items-center mb-4 border-t border-primary-100 dark:border-primary-800/50 pt-2">
@@ -523,7 +542,7 @@
                 isSubmitting: false,
                 formError: '',
                 party_id: '{{ $sale->party_id }}',
-                customerSearch: '{{ $sale->party->name }}',
+                customerSearch: @json($sale->party->name),
                 customerOpen: false,
                 customerHighlightedIndex: -1,
                 warehouse_id: '{{ $sale->warehouse_id }}',
@@ -551,8 +570,12 @@
                     });
                 },
                 payments: @json(count($mappedPayments) ? $mappedPayments : [['account_id' => '', 'amount' => 0]]),
+                preservedPaidAmount: {{ number_format((float) $preservedPaidAmount, 2, '.', '') }},
                 discount_amount: {{ $sale->discount_amount ?? 0 }},
+                delivery_charges: {{ number_format((float) ($sale->delivery_charges ?? 0), 2, '.', '') }},
                 items: @json($mappedItems),
+                originalStockItems: @json($originalStockItems),
+                originalWarehouseId: {{ (int) $sale->warehouse_id }},
                 products: @json($products),
                 customers: @json($customers),
                 currency: '{{ $settings->currency_symbol }}',
@@ -562,6 +585,8 @@
                 addItem: function() {
                     this.items.push({
                         product_id: '',
+                        original_product_id: '',
+                        original_qty: 0,
                         search: '',
                         open: false,
                         qty: 1,
@@ -584,7 +609,7 @@
                 },
 
                 paidAmount: function() {
-                    return this.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
+                    return this.preservedPaidAmount + this.payments.reduce((sum, p) => sum + (parseFloat(p.amount) || 0), 0);
                 },
 
                 addPayment: function() {
@@ -604,9 +629,7 @@
                     if (!search || search === '') return [];
                     const s = search.toLowerCase();
                     return this.products.filter(p => {
-                        const whStock = (p.warehouse_stocks && this.warehouse_id && p.warehouse_stocks[this.warehouse_id] !== undefined)
-                            ? parseFloat(p.warehouse_stocks[this.warehouse_id])
-                            : (p.current_stock !== undefined ? parseFloat(p.current_stock) : 0);
+                        const whStock = this.getAvailableStockForProduct(p.id);
 
                         if (this.hideZeroStock && whStock === 0) return false;
                         if (this.hideNegativeStock && whStock < 0) return false;
@@ -728,7 +751,7 @@
                 },
 
                 calculateGrandTotal: function() {
-                    return Math.max(0, this.calculateSubtotal() - (this.discount_amount || 0));
+                    return Math.max(0, this.calculateSubtotal() - (this.discount_amount || 0)) + (parseFloat(this.delivery_charges) || 0);
                 },
 
                 calculateTotalQty: function() {
@@ -753,9 +776,22 @@
                 getItemStock: function(index) {
                     const item = this.items[index];
                     if (!item.product_id || !this.warehouse_id) return '0.00';
-                    const product = this.products.find(p => p.id == item.product_id);
-                    if (!product || !product.warehouse_stocks) return '0.00';
-                    return product.warehouse_stocks[this.warehouse_id] || '0.00';
+                    return this.getAvailableStockForProduct(item.product_id).toFixed(2);
+                },
+
+                getAvailableStockForProduct: function(productId) {
+                    if (!productId || !this.warehouse_id) return 0;
+                    const product = this.products.find(p => p.id == productId);
+                    if (!product || !product.warehouse_stocks) return 0;
+                    const onHand = parseFloat(product.warehouse_stocks[this.warehouse_id] || 0);
+                    const restoredFromThisSale = this.warehouse_id == this.originalWarehouseId
+                        ? this.originalStockItems.reduce((sum, line) => {
+                            return line.product_id == productId
+                                ? sum + (parseFloat(line.qty) || 0)
+                                : sum;
+                        }, 0)
+                        : 0;
+                    return onHand + restoredFromThisSale;
                 },
 
                 // Backorder is allowed (stock can go negative) — this only flags it in the UI

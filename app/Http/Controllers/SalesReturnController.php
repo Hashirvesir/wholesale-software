@@ -369,7 +369,7 @@ class SalesReturnController extends Controller implements HasMiddleware
             }
             
             // Recalculate Sale Total
-            $newTotalAmount = $sale->items()->sum('total');
+            $newTotalAmount = (float) $sale->items()->sum('total') + (float) ($sale->delivery_charges ?? 0);
             $sale->update([
                 'total_amount' => $newTotalAmount,
             ]);

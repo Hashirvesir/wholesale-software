@@ -99,6 +99,17 @@
                             </div>
                         </div>
                         <div>
+                            <x-input-label for="warehouse_id" :value="__('Warehouse')"
+                                class="text-xs font-black uppercase tracking-widest mb-1" />
+                            <select name="warehouse_id" id="warehouse_id"
+                                class="block mt-1 w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-indigo-500 rounded-xl text-xs">
+                                <option value="">All Warehouses</option>
+                                @foreach ($warehouses as $warehouse)
+                                    <option value="{{ $warehouse->id }}" @selected($selectedWarehouseId == $warehouse->id)>{{ $warehouse->name }}</option>
+                                @endforeach
+                            </select>
+                        </div>
+                        <div>
                             <x-input-label for="start_date" :value="__('Start Date')"
                                 class="text-xs font-black uppercase tracking-widest mb-1" />
                             <x-text-input type="date" name="start_date" id="start_date"
@@ -188,6 +199,9 @@
                                 <p class="text-[10px] text-gray-400 font-bold uppercase tracking-widest mt-1">
                                     Account Ledger from <span class="text-indigo-500">{{ $startDate }}</span> to
                                     <span class="text-indigo-500">{{ $endDate }}</span>
+                                    @if ($selectedWarehouseId)
+                                        · Warehouse: <span class="text-indigo-500">{{ $warehouses->firstWhere('id', $selectedWarehouseId)?->name }}</span>
+                                    @endif
                                 </p>
                             </div>
                             <div class="text-right">
@@ -255,10 +269,10 @@
                                                             A/C: {{ $entry->contra_account_name }}
                                                         </span>
                                                     @endif
-                                                    @if ($entry->party)
+                                                    @if ($entry->report_party)
                                                         <span
                                                             class="text-[9px] bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 px-1.5 py-0.5 rounded font-black uppercase tracking-tighter">
-                                                            Party: {{ $entry->party->name }}
+                                                            Party: {{ $entry->report_party->name }}
                                                         </span>
                                                     @endif
                                                     @if ($entry->warehouse)

@@ -113,6 +113,9 @@ class ProductController extends Controller implements HasMiddleware
         $rows = $request->input('rows', []);
         
         if (empty($rows) || !is_array($rows)) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'Please enter at least one product row in the spreadsheet.'], 422);
+            }
             return back()->withErrors(['rows' => 'Please enter at least one product row in the spreadsheet.'])->withInput();
         }
 
@@ -126,6 +129,9 @@ class ProductController extends Controller implements HasMiddleware
         }
 
         if (empty($validRows)) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => 'No products entered. Please provide product names.'], 422);
+            }
             return back()->withErrors(['rows' => 'No products entered. Please provide product names.'])->withInput();
         }
 
@@ -197,6 +203,9 @@ class ProductController extends Controller implements HasMiddleware
         }
 
         if (!empty($errors)) {
+            if ($request->expectsJson()) {
+                return response()->json(['success' => false, 'message' => implode("\n", $errors)], 422);
+            }
             return back()->withErrors($errors)->withInput();
         }
 
@@ -308,6 +317,10 @@ class ProductController extends Controller implements HasMiddleware
         });
 
         $this->logActivity('Bulk Created Products', 'Products', null, null, ['count' => $createdCount]);
+
+        if ($request->expectsJson()) {
+            return response()->json(['success' => true, 'created_count' => $createdCount]);
+        }
 
         return redirect()->route('products.index')
             ->with('success', "Successfully added {$createdCount} products in bulk!")

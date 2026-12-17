@@ -180,8 +180,24 @@
             <span>PREV. BALANCE:</span>
             <span>{{ number_format($prevBalance, 2) }}</span>
         </div>
+        <div class="total-row">
+            <span>ITEMS SUBTOTAL:</span>
+            <span>{{ $settings->currency_symbol }} {{ number_format($sale->items->sum('total'), 2) }}</span>
+        </div>
+        @if ($sale->discount_amount > 0)
+            <div class="total-row">
+                <span>DISCOUNT:</span>
+                <span>- {{ $settings->currency_symbol }} {{ number_format($sale->discount_amount, 2) }}</span>
+            </div>
+        @endif
+        @if (($sale->delivery_charges ?? 0) > 0)
+            <div class="total-row">
+                <span>DELIVERY CHARGES:</span>
+                <span>+ {{ $settings->currency_symbol }} {{ number_format($sale->delivery_charges, 2) }}</span>
+            </div>
+        @endif
         <div class="total-row font-bold" style="font-size: 16px; margin: 5px 0;">
-            <span>NET TOTAL:</span>
+            <span>GRAND TOTAL:</span>
             <span>{{ $settings->currency_symbol }} {{ number_format($sale->total_amount, 2) }}</span>
         </div>
         <div class="total-row"

@@ -190,6 +190,19 @@
                                         <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary-500 dark:peer-focus:ring-primary-600 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
                                     </label>
                                 </div>
+
+                                <div class="flex items-center justify-between p-4 bg-gray-50 dark:bg-gray-900/50 rounded-xl border border-gray-100 dark:border-gray-700">
+                                    <div>
+                                        <p class="text-sm font-bold text-gray-700 dark:text-gray-300">Allow Customers and Vendors in Both Sales and Purchases</p>
+                                        <p class="text-[11px] text-gray-400 italic mt-0.5">On karne par Sale mein vendor aur Purchase mein customer search/select ho sakta hai. Default off par current behavior rahega.</p>
+                                    </div>
+                                    <label class="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" name="allow_cross_party_transactions" id="allow_cross_party_transactions" value="1"
+                                            class="sr-only peer"
+                                            {{ old('allow_cross_party_transactions', $setting->allow_cross_party_transactions) ? 'checked' : '' }}>
+                                        <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary-500 dark:peer-focus:ring-primary-600 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-primary-600"></div>
+                                    </label>
+                                </div>
                             </div>
                         </div>
 
@@ -300,7 +313,7 @@
                             </div>
                             <div class="p-8 space-y-6">
                                 <div class="flex flex-wrap gap-2">
-                                    @foreach (['{customer_name}', '{vendor_name}', '{party_name}', '{invoice_id}', '{date}', '{time}', '{status}', '{total}', '{discount}', '{previous_balance}', '{balance}', '{balance_due}', '{start_date}', '{end_date}', '{invoice_link}', '{ledger_link}', '{company_name}'] as $placeholder)
+                                    @foreach (['{customer_name}', '{vendor_name}', '{party_name}', '{invoice_id}', '{date}', '{time}', '{status}', '{total}', '{discount}', '{delivery_charges}', '{previous_balance}', '{balance}', '{balance_due}', '{start_date}', '{end_date}', '{invoice_link}', '{ledger_link}', '{company_name}'] as $placeholder)
                                         <code
                                             class="px-2 py-1 bg-primary-50 dark:bg-primary-900/20 text-primary-700 dark:text-primary-400 rounded-lg text-[11px] font-bold">{{ $placeholder }}</code>
                                     @endforeach

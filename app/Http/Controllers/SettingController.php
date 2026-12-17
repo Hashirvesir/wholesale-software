@@ -11,7 +11,11 @@ class SettingController extends Controller
     public function edit()
     {
         $setting = Setting::first();
-        $customers = \App\Models\Party::where('type', 'customer')->where('status', true)->orderBy('name')->get();
+        $customers = \App\Models\Party::where('type', 'customer')->where('status', true)->orderBy('name')->get()
+            ->reject(fn ($party) => $setting?->walk_in_customer_id
+                && $party->isWalkInCustomerLabel()
+                && (int) $party->id !== (int) $setting->walk_in_customer_id)
+            ->values();
         $warehouses = \App\Models\Warehouse::where('status', true)->orderBy('name')->get();
         return view('settings.edit', compact('setting', 'customers', 'warehouses'));
     }
@@ -46,6 +50,7 @@ class SettingController extends Controller
         $data['show_sale_time'] = $request->boolean('show_sale_time');
         $data['hide_zero_stock_in_sale'] = $request->boolean('hide_zero_stock_in_sale');
         $data['hide_negative_stock_in_sale'] = $request->boolean('hide_negative_stock_in_sale');
+        $data['allow_cross_party_transactions'] = $request->boolean('allow_cross_party_transactions');
 
         if ($request->hasFile('company_logo')) {
             $file = $request->file('company_logo');

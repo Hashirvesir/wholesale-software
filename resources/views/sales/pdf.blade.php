@@ -282,6 +282,14 @@
                                 </td>
                             </tr>
                         @endif
+                        @if (($sale->delivery_charges ?? 0) > 0)
+                            <tr style="color: #4338ca;">
+                                <td style="text-align: left; padding: 5px 0; border-bottom: 1px solid #eee;">Delivery Charges:</td>
+                                <td style="text-align: right; padding: 5px 0; border-bottom: 1px solid #eee;">
+                                    + {{ $settings->currency_symbol }} {{ number_format($sale->delivery_charges, 2) }}
+                                </td>
+                            </tr>
+                        @endif
                         <tr>
                             <td
                                 style="text-align: left; padding: 5px 0; border-bottom: 1px solid #eee; font-weight: bold;">

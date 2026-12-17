@@ -15,6 +15,7 @@ class Sale extends Model
         'date',
         'total_amount',
         'discount_amount',
+        'delivery_charges',
         'paid_amount',
         'note'
     ];

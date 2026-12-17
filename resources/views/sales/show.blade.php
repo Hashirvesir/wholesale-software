@@ -345,8 +345,27 @@
                             <div class="flex justify-between items-center text-xs font-bold text-gray-600 dark:text-gray-400">
                                 <span>Sub-Total:</span>
                                 <span class="font-black text-gray-900 dark:text-gray-100 font-mono">
-                                    {{ $settings->currency_symbol ?? 'Rs' }} {{ number_format($sale->total_amount, 2) }}
+                                    {{ $settings->currency_symbol ?? 'Rs' }} {{ number_format($sale->items->sum('total'), 2) }}
                                 </span>
+                            </div>
+
+                            @if ($sale->discount_amount > 0)
+                                <div class="flex justify-between items-center text-xs font-bold text-red-600 dark:text-red-400">
+                                    <span>Discount:</span>
+                                    <span>- {{ $settings->currency_symbol ?? 'Rs' }} {{ number_format($sale->discount_amount, 2) }}</span>
+                                </div>
+                            @endif
+
+                            @if (($sale->delivery_charges ?? 0) > 0)
+                                <div class="flex justify-between items-center text-xs font-bold text-indigo-600 dark:text-indigo-400">
+                                    <span>Delivery Charges:</span>
+                                    <span>+ {{ $settings->currency_symbol ?? 'Rs' }} {{ number_format($sale->delivery_charges, 2) }}</span>
+                                </div>
+                            @endif
+
+                            <div class="flex justify-between items-center text-xs font-black text-gray-900 dark:text-gray-100 border-t border-gray-200 dark:border-gray-700 pt-2">
+                                <span>Grand Total:</span>
+                                <span>{{ $settings->currency_symbol ?? 'Rs' }} {{ number_format($sale->total_amount, 2) }}</span>
                             </div>
 
                             <div class="flex justify-between items-center text-xs font-bold text-gray-600 dark:text-gray-400">

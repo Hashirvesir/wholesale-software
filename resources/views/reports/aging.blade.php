@@ -54,7 +54,7 @@
                 </form>
             </div>
 
-            @foreach ([['title' => 'Receivables (Customers)', 'rows' => $receivables, 'color' => 'red'], ['title' => 'Payables (Vendors & Cargo)', 'rows' => $payables, 'color' => 'orange']] as $section)
+            @foreach ([['title' => 'Receivables (Sales / Repair Parties)', 'rows' => $receivables, 'color' => 'red'], ['title' => 'Payables (Purchase / Cargo Parties)', 'rows' => $payables, 'color' => 'orange']] as $section)
                 <div class="bg-white dark:bg-gray-800 overflow-hidden shadow-2xl sm:rounded-3xl border border-gray-200 dark:border-gray-700 mb-8">
                     <div class="px-6 py-4 border-b dark:border-gray-700">
                         <h4 class="text-sm font-black uppercase tracking-widest text-gray-700 dark:text-gray-300">{{ $section['title'] }}</h4>

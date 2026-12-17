@@ -39,12 +39,12 @@
                         <div class="grid grid-cols-1 md:grid-cols-4 gap-6 mb-8">
                             <!-- Vendor -->
                             <div class="md:col-span-1">
-                                <x-input-label for="party_id" :value="__('Vendor')" />
+                                <x-input-label for="party_id" :value="$settings->allow_cross_party_transactions ? __('Vendor / Customer') : __('Vendor')" />
                                 <div class="relative" @click.away="vendorOpen = false">
                                     <input type="text" x-model="vendorSearch" @focus="vendorOpen = true"
                                         @input="vendorOpen = true" @keydown="handleVendorKey($event)"
                                         class="block mt-1 w-full border-gray-300 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-300 focus:border-primary-500 dark:focus:border-primary-600 focus:ring-primary-500 dark:focus:ring-primary-600 rounded-md shadow-sm transition"
-                                        placeholder="Search vendor..." autocomplete="off">
+                                        placeholder="{{ $settings->allow_cross_party_transactions ? 'Search vendor or customer...' : 'Search vendor...' }}" autocomplete="off">
 
                                     <input type="hidden" name="party_id" :value="party_id">
 
@@ -61,6 +61,8 @@
                                                             x-text="vendor.name"></span>
                                                         <span class="text-gray-500 dark:text-[10px]"
                                                             x-text="vendor.phone || 'No Phone'"></span>
+                                                        <span class="ml-1 text-[9px] font-bold uppercase text-primary-600 dark:text-primary-400"
+                                                            x-text="vendor.type"></span>
                                                     </div>
                                                     <span class="font-bold whitespace-nowrap ml-2"
                                                         :class="vendor.current_balance >= 0 ? 'text-red-500' : 'text-green-500'">

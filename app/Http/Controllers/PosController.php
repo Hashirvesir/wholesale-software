@@ -22,6 +22,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\URL;
+use Illuminate\Validation\Rule;
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
 
@@ -40,6 +41,10 @@ class PosController extends Controller implements HasMiddleware
 
     public function index()
     {
+        $settings = Setting::first();
+        $salePartyTypes = $settings?->allow_cross_party_transactions
+            ? ['customer', 'both', 'vendor']
+            : ['customer', 'both'];
         $ledgerImpacts = LedgerEntry::whereNotNull('party_id')
             ->selectRaw('party_id, COALESCE(SUM(debit), 0) - COALESCE(SUM(credit), 0) as net_impact')
             ->groupBy('party_id')
@@ -51,10 +56,14 @@ class PosController extends Controller implements HasMiddleware
             ->groupBy('party_id')
             ->pluck('oldest_date', 'party_id');
 
-        $customers = Party::whereIn('type', ['customer', 'both'])
+        $customers = Party::whereIn('type', $salePartyTypes)
             ->where('status', true)
             ->orderBy('name')
             ->get()
+            ->reject(fn ($party) => $settings?->walk_in_customer_id
+                && $party->isWalkInCustomerLabel()
+                && (int) $party->id !== (int) $settings->walk_in_customer_id)
+            ->values()
             ->map(function ($customer) use ($ledgerImpacts, $oldestUnpaidSales) {
                 $opening = (float) ($customer->opening_balance ?? 0);
                 $netOpening = ($customer->balance_type === 'debit') ? $opening : -$opening;
@@ -112,7 +121,6 @@ class PosController extends Controller implements HasMiddleware
             ->where('status', true)
             ->get();
 
-        $settings = Setting::first();
         $salesmen = \App\Models\Salesman::where('status', true)->orderBy('name')->get();
 
         return view('pos.index', compact('customers', 'warehouses', 'categories', 'brands', 'units', 'products', 'paymentAccounts', 'settings', 'salesmen'));
@@ -120,12 +128,16 @@ class PosController extends Controller implements HasMiddleware
 
     public function store(Request $request)
     {
+        $settings = Setting::first();
+        $salePartyTypes = $settings?->allow_cross_party_transactions
+            ? ['customer', 'both', 'vendor']
+            : ['customer', 'both'];
         if (auth()->user()?->warehouse_id) {
             $request->merge(['warehouse_id' => auth()->user()->warehouse_id]);
         }
 
         $request->validate([
-            'party_id' => 'required|exists:parties,id',
+            'party_id' => ['required', Rule::exists('parties', 'id')->where(fn ($query) => $query->whereIn('type', $salePartyTypes))],
             'warehouse_id' => 'required|exists:warehouses,id',
             'salesman_id' => 'nullable|exists:salesmen,id',
             'date' => 'required|date',
@@ -137,8 +149,27 @@ class PosController extends Controller implements HasMiddleware
             'payments.*.account_id' => 'nullable|exists:chart_of_accounts,id',
             'payments.*.amount' => 'nullable|numeric|min:0',
             'discount_amount' => 'nullable|numeric|min:0',
+            'delivery_charges' => 'nullable|numeric|min:0',
             'note' => 'nullable|string',
         ]);
+
+        $subtotal = collect($request->items)->sum(fn ($item) => round($item['qty'] * $item['price'], 2));
+        $discount = (float) ($request->discount_amount ?? 0);
+        $deliveryCharges = (float) ($request->delivery_charges ?? 0);
+        if ($discount > $subtotal) {
+            return response()->json(['success' => false, 'message' => 'Discount cannot exceed the sale subtotal.'], 422);
+        }
+
+        if ($settings?->walk_in_customer_id) {
+            $selectedParty = Party::findOrFail($request->party_id);
+            if ($selectedParty->isWalkInCustomerLabel()
+                && (int) $selectedParty->id !== (int) $settings->walk_in_customer_id) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Use the configured Walk-In Customer record for sales.',
+                ], 422);
+            }
+        }
 
         // Duplicate Product + Rate check
         $combinations = [];
@@ -164,10 +195,8 @@ class PosController extends Controller implements HasMiddleware
         }
 
         // Walk-In Customer full payment verification
-        $settings = Setting::first();
         if ($settings && $settings->walk_in_customer_id && $request->party_id == $settings->walk_in_customer_id) {
-            $subtotal = collect($request->items)->sum(fn ($item) => round($item['qty'] * $item['price'], 2));
-            $total = max(0, $subtotal - ($request->discount_amount ?? 0));
+            $total = max(0, $subtotal - $discount) + $deliveryCharges;
             $totalPaid = collect($request->payments ?? [])->sum(fn ($payment) => (float)($payment['amount'] ?? 0));
 
             if ($totalPaid + 0.01 < $total) {
@@ -179,7 +208,7 @@ class PosController extends Controller implements HasMiddleware
         }
 
         try {
-            $sale = DB::transaction(function () use ($request) {
+            $sale = DB::transaction(function () use ($request, $settings) {
                 $payments = collect($request->payments ?? [])
                     ->filter(fn ($payment) => (float)($payment['amount'] ?? 0) > 0)
                     ->values()
@@ -191,7 +220,8 @@ class PosController extends Controller implements HasMiddleware
                 }
 
                 $discount = (float)($request->discount_amount ?? 0);
-                $total = max(0, $subtotal - $discount);
+                $deliveryCharges = (float)($request->delivery_charges ?? 0);
+                $total = max(0, $subtotal - $discount) + $deliveryCharges;
 
                 $party = Party::findOrFail($request->party_id);
                 $currentBalance = $party->getCurrentBalance();
@@ -215,6 +245,7 @@ class PosController extends Controller implements HasMiddleware
                     'date' => $request->date,
                     'total_amount' => $total,
                     'discount_amount' => $discount,
+                    'delivery_charges' => $deliveryCharges,
                     'paid_amount' => $invoicePaidAmount,
                     'note' => $request->note . ($advanceUsed > 0 ? " (Covered by Advance: " . ($settings->currency_symbol ?? 'Rs') . " " . number_format($advanceUsed, 2) . ")" : ""),
                 ]);
@@ -379,6 +410,7 @@ class PosController extends Controller implements HasMiddleware
                         '{total}' => "{$currSymbol} " . number_format($sale->total_amount, 2),
                         '{paid_amount}' => "{$currSymbol} " . number_format($sale->paid_amount, 2),
                         '{discount}' => $sale->discount_amount > 0 ? ("Discount: {$currSymbol} " . number_format($sale->discount_amount, 2) . "\n") : '',
+                        '{delivery_charges}' => $sale->delivery_charges > 0 ? ("Delivery Charges: {$currSymbol} " . number_format($sale->delivery_charges, 2) . "\n") : '',
                         '{previous_balance}' => "{$currSymbol} " . number_format(abs($prevBalance), 2) . ' ' . ($prevBalance >= 0 ? '(Rec)' : '(Pay)'),
                         '{balance_due}' => "{$currSymbol} " . number_format($saleDue, 2),
                         '{total_due}' => "{$currSymbol} " . number_format($totalDue, 2) . ' ' . ($totalDue >= 0 ? '(Lena Hai)' : '(Advance)'),
@@ -403,6 +435,7 @@ class PosController extends Controller implements HasMiddleware
                          . "Total Bill: {$currSymbol} " . number_format($sale->total_amount, 2) . "\n"
                          . "Paid Amount: {$currSymbol} " . number_format($sale->paid_amount, 2) . "\n"
                          . ($sale->discount_amount > 0 ? "Discount: {$currSymbol} " . number_format($sale->discount_amount, 2) . "\n" : "")
+                         . ($sale->delivery_charges > 0 ? "Delivery Charges: {$currSymbol} " . number_format($sale->delivery_charges, 2) . "\n" : "")
                          . "Bill Due: {$currSymbol} " . number_format($saleDue, 2) . "\n"
                          . "Total Due (Kul Baaqi): {$currSymbol} " . number_format($totalDue, 2) . "\n\n"
                          . "Invoice PDF: {$signedUrl}\n\n"
@@ -422,6 +455,7 @@ class PosController extends Controller implements HasMiddleware
                     'total_amount' => (float)$sale->total_amount,
                     'paid_amount' => (float)$sale->paid_amount,
                     'discount_amount' => (float)$sale->discount_amount,
+                    'delivery_charges' => (float)$sale->delivery_charges,
                     'balance_due' => (float)max(0, $sale->total_amount - $sale->paid_amount),
                     'date' => $sale->date,
                     'items_count' => count($request->items),

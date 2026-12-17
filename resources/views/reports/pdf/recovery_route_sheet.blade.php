@@ -2,7 +2,7 @@
 <html>
 <head>
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8"/>
-    <title>Daily Customer Recovery & Route Sheet</title>
+    <title>Daily Party Recovery & Route Sheet</title>
     <style>
         @page {
             margin: 0.35in 0.35in 0.4in 0.35in;
@@ -165,7 +165,7 @@
         <thead>
             <tr>
                 <th width="3%" class="text-center">#</th>
-                <th width="22%">Customer Name</th>
+                <th width="22%">Party Name</th>
                 <th width="12%">Contact / Phone</th>
                 <th width="17%">Market Address</th>
                 @if(!$selectedSalesman)
@@ -173,7 +173,7 @@
                 @endif
                 <th width="13%" class="text-right">Balance Due</th>
                 <th width="14%" class="text-center">Amount Collected (Rs)</th>
-                <th width="12%" class="text-center">Customer Signature</th>
+                <th width="12%" class="text-center">Party Signature</th>
                 <th width="10%">Notes / Chq #</th>
             </tr>
         </thead>

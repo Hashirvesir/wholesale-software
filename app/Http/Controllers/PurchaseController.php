@@ -15,6 +15,7 @@ use App\Models\CargoCharge;
 use App\Traits\TracksActivity;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\Rule;
 
 use Illuminate\Routing\Controllers\HasMiddleware;
 use Illuminate\Routing\Controllers\Middleware;
@@ -70,7 +71,13 @@ class PurchaseController extends Controller implements HasMiddleware
 
     public function create()
     {
-        $vendors = Party::where('type', 'vendor')->where('status', true)->get()->map(function($v) {
+        $settings = \App\Models\Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['vendor', 'customer'] : ['vendor'];
+        $vendors = Party::whereIn('type', $allowedPartyTypes)->where('status', true)->get()
+            ->reject(fn ($party) => $settings?->walk_in_customer_id
+                && $party->isWalkInCustomerLabel())
+            ->values()
+            ->map(function($v) {
             $v->current_balance = $v->getCurrentBalance();
             return $v;
         });
@@ -85,14 +92,15 @@ class PurchaseController extends Controller implements HasMiddleware
             ->whereNotIn('name', ['Inventory', 'Accounts Receivable'])
             ->where('status', true)
             ->get();
-        $settings = \App\Models\Setting::first();
         return view('purchases.create', compact('vendors', 'warehouses', 'products', 'cargoParties', 'paymentAccounts', 'settings'));
     }
 
     public function store(Request $request)
     {
+        $settings = \App\Models\Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['vendor', 'customer'] : ['vendor'];
         $request->validate([
-            'party_id' => 'required|exists:parties,id',
+            'party_id' => ['required', Rule::exists('parties', 'id')->where(fn ($query) => $query->whereIn('type', $allowedPartyTypes))],
             'warehouse_id' => 'required|exists:warehouses,id',
             'date' => 'required|date',
             'currency' => 'required|in:PKR,RMB',
@@ -111,6 +119,15 @@ class PurchaseController extends Controller implements HasMiddleware
             'rate_per_kg' => 'nullable|numeric|min:0',
             'items.*.cargo_amount' => 'nullable|numeric|min:0',
         ]);
+
+        if ($settings?->walk_in_customer_id) {
+            $selectedParty = Party::findOrFail($request->party_id);
+            if ($selectedParty->isWalkInCustomerLabel()) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'party_id' => 'Choose the configured Walk-In Customer only on Sale; select another party for Purchase.',
+                ]);
+            }
+        }
 
         // Require cargo party when per-item cargo is entered
         $totalItemCargoPre = collect($request->items)->sum(fn($i) => (float)($i['cargo_amount'] ?? 0));
@@ -402,8 +419,19 @@ class PurchaseController extends Controller implements HasMiddleware
 
     public function edit(Purchase $purchase)
     {
+        $settings = \App\Models\Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['vendor', 'customer'] : ['vendor'];
         $purchase->load(['party', 'items.product', 'cargoCharge']);
-        $vendors = Party::where('type', 'vendor')->where('status', true)->get()->map(function($v) {
+        $vendors = Party::where(function ($query) use ($allowedPartyTypes, $purchase) {
+            $query->where(function ($partyQuery) use ($allowedPartyTypes) {
+                $partyQuery->whereIn('type', $allowedPartyTypes)->where('status', true);
+            })->orWhere('id', $purchase->party_id);
+        })->get()
+            ->reject(fn ($party) => $settings?->walk_in_customer_id
+                && $party->isWalkInCustomerLabel()
+                && (int) $party->id !== (int) $purchase->party_id)
+            ->values()
+            ->map(function($v) {
             $v->current_balance = $v->getCurrentBalance();
             return $v;
         });
@@ -446,13 +474,17 @@ class PurchaseController extends Controller implements HasMiddleware
             ])->values()->all();
         }
 
-        return view('purchases.edit', compact('purchase', 'vendors', 'warehouses', 'products', 'mappedItems', 'cargoParties', 'paymentAccounts', 'mappedPayments'));
+        return view('purchases.edit', compact('purchase', 'vendors', 'warehouses', 'products', 'mappedItems', 'cargoParties', 'paymentAccounts', 'mappedPayments', 'settings'));
     }
 
     public function update(Request $request, Purchase $purchase)
     {
+        $settings = \App\Models\Setting::first();
+        $allowedPartyTypes = $settings?->allow_cross_party_transactions ? ['vendor', 'customer'] : ['vendor'];
         $request->validate([
-            'party_id' => 'required|exists:parties,id',
+            'party_id' => ['required', Rule::exists('parties', 'id')->where(fn ($query) => $query->where(function ($partyQuery) use ($allowedPartyTypes, $purchase, $settings) {
+                $partyQuery->whereIn('type', $allowedPartyTypes)->orWhere('id', $purchase->party_id);
+            }))],
             'warehouse_id' => 'required|exists:warehouses,id',
             'date' => 'required|date',
             'currency' => 'required|in:PKR,RMB',
@@ -471,6 +503,16 @@ class PurchaseController extends Controller implements HasMiddleware
             'rate_per_kg' => 'nullable|numeric|min:0',
             'items.*.cargo_amount' => 'nullable|numeric|min:0',
         ]);
+
+        if ($settings?->walk_in_customer_id) {
+            $selectedParty = Party::findOrFail($request->party_id);
+            if ($selectedParty->isWalkInCustomerLabel()
+                && (int) $selectedParty->id !== (int) $purchase->party_id) {
+                throw \Illuminate\Validation\ValidationException::withMessages([
+                    'party_id' => 'Choose the configured Walk-In Customer only on Sale; select another party for Purchase.',
+                ]);
+            }
+        }
 
         // Require cargo party when per-item cargo is entered
         $totalItemCargoPre = collect($request->items)->sum(fn($i) => (float)($i['cargo_amount'] ?? 0));

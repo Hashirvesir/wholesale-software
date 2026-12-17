@@ -136,6 +136,7 @@
                         <thead>
                             <tr class="bg-gray-50 dark:bg-gray-700/50 text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-widest">
                                 <th class="px-6 py-4 text-left">Date</th>
+                                <th class="px-6 py-4 text-left">Party</th>
                                 <th class="px-6 py-4 text-left">Account</th>
                                 <th class="px-6 py-4 text-left">Reference</th>
                                 <th class="px-6 py-4 text-left">Shop / Warehouse</th>
@@ -148,10 +149,52 @@
                             @forelse ($entries as $entry)
                                 <tr class="hover:bg-gray-50 dark:hover:bg-gray-900/50 transition duration-75">
                                     <td class="px-6 py-4 whitespace-nowrap text-gray-500 dark:text-gray-400">{{ date('d M, Y', strtotime($entry->date)) }}</td>
+                                    <td class="px-6 py-4 whitespace-nowrap font-bold text-gray-900 dark:text-white">{{ $entry->resolved_party->name ?? '-' }}</td>
                                     <td class="px-6 py-4 whitespace-nowrap font-bold text-gray-900 dark:text-white">{{ $entry->account->name ?? 'Unknown' }}</td>
                                     <td class="px-6 py-4 text-xs">
                                         <div class="font-bold uppercase tracking-tight text-gray-700 dark:text-gray-300">{{ $entry->note }}</div>
                                         <div class="text-[10px] text-indigo-400 uppercase">{{ $entry->reference_type }} #{{ $entry->reference_id }}</div>
+                                        @if ($entry->product_groups->isNotEmpty())
+                                            <details class="group mt-2 max-w-xl text-xs">
+                                                <summary class="flex cursor-pointer list-none items-center justify-between gap-3 rounded-xl border border-indigo-100 bg-indigo-50/70 px-3 py-2 text-indigo-950 shadow-sm transition hover:border-indigo-300 hover:bg-indigo-50 dark:border-indigo-900/70 dark:bg-indigo-950/30 dark:text-indigo-100 dark:hover:bg-indigo-950/50">
+                                                    <span class="flex min-w-0 items-center gap-2">
+                                                        <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-indigo-600 shadow-sm dark:bg-gray-800 dark:text-indigo-300">
+                                                            <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M20 7 12 3 4 7m16 0-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>
+                                                        </span>
+                                                        <span class="text-left">
+                                                            <span class="block font-black">Invoice products</span>
+                                                            <span class="block text-[10px] text-indigo-500 dark:text-indigo-300">{{ $entry->product_groups->sum(fn ($group) => $group['items']->count()) }} items · click to view</span>
+                                                        </span>
+                                                    </span>
+                                                    <svg class="h-4 w-4 shrink-0 text-indigo-500 transition-transform duration-200 group-open:rotate-180 dark:text-indigo-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m6 9 6 6 6-6" /></svg>
+                                                </summary>
+                                                <div class="mt-2 space-y-2 rounded-xl border border-gray-200 bg-white p-2 shadow-sm dark:border-gray-700 dark:bg-gray-900">
+                                                    @foreach ($entry->product_groups as $group)
+                                                        <div class="overflow-hidden rounded-lg border border-gray-100 dark:border-gray-800">
+                                                            <div class="bg-gray-50 px-3 py-1.5 text-[10px] font-black uppercase text-indigo-500 dark:bg-gray-800 dark:text-indigo-300">{{ $group['label'] }}</div>
+                                                            @if (!empty($group['summary']))
+                                                                <div class="grid grid-cols-2 gap-x-4 gap-y-1 bg-indigo-50/60 px-3 py-2 text-[10px] text-gray-600 dark:bg-indigo-950/20 dark:text-gray-300 sm:grid-cols-4">
+                                                                    <span>Items: <strong>{{ number_format($group['summary']['subtotal'], 2) }}</strong></span>
+                                                                    @if ($group['summary']['discount'] > 0)
+                                                                        <span>Discount: <strong>-{{ number_format($group['summary']['discount'], 2) }}</strong></span>
+                                                                    @endif
+                                                                    @if ($group['summary']['delivery_charges'] > 0)
+                                                                        <span>Delivery: <strong>+{{ number_format($group['summary']['delivery_charges'], 2) }}</strong></span>
+                                                                    @endif
+                                                                    <span class="font-black text-indigo-700 dark:text-indigo-300">Grand Total: {{ number_format($group['summary']['grand_total'], 2) }}</span>
+                                                                </div>
+                                                            @endif
+                                                            @foreach ($group['items'] as $line)
+                                                                <div class="flex flex-col gap-1 border-t border-gray-100 px-3 py-2 text-gray-500 sm:flex-row sm:justify-between dark:border-gray-800 dark:text-gray-400">
+                                                                    <span class="font-bold text-gray-800 dark:text-gray-200">{{ $line->product->name ?? 'Product' }}</span>
+                                                                    <span>{{ number_format((float) $line->qty, 2) }} {{ $line->product->unit->short_name ?? '' }} × {{ number_format((float) (str_starts_with($group['label'], 'Purchase') ? $line->price_pkr : $line->price), 2) }} = <strong class="text-gray-800 dark:text-gray-200">{{ number_format((float) $line->total, 2) }}</strong></span>
+                                                                </div>
+                                                            @endforeach
+                                                        </div>
+                                                    @endforeach
+                                                </div>
+                                            </details>
+                                        @endif
                                     </td>
                                     <td class="px-6 py-4 whitespace-nowrap text-xs text-gray-600 dark:text-gray-400">
                                         {{ $entry->warehouse->name ?? '-' }}
@@ -164,13 +207,13 @@
                                 </tr>
                             @empty
                                 <tr>
-                                    <td colspan="7" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400 italic">No transactions found for this period.</td>
+                                    <td colspan="8" class="px-6 py-12 text-center text-gray-500 dark:text-gray-400 italic">No transactions found for this period.</td>
                                 </tr>
                             @endforelse
                         </tbody>
                         <tfoot>
                             <tr class="bg-gray-100 dark:bg-gray-700 font-black text-sm">
-                                <td colspan="5" class="px-6 py-4 text-right uppercase tracking-widest text-[10px]">Total</td>
+                                <td colspan="6" class="px-6 py-4 text-right uppercase tracking-widest text-[10px]">Total</td>
                                 <td class="px-6 py-4 text-right">{{ number_format($totalReceived, 2) }}</td>
                                 <td class="px-6 py-4 text-right">{{ number_format($totalPaid, 2) }}</td>
                             </tr>

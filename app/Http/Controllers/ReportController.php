@@ -64,11 +64,13 @@ class ReportController extends Controller
                 }
             }
 
-            // ADD: Include account's own opening balance
-            if ($account->balance_type === 'debit') {
-                $prevDebit += $account->opening_balance;
-            } else {
-                $prevCredit += $account->opening_balance;
+            // Chart account opening balances are not assigned to a warehouse.
+            if (!$selectedWarehouseId) {
+                if ($account->balance_type === 'debit') {
+                    $prevDebit += $account->opening_balance;
+                } else {
+                    $prevCredit += $account->opening_balance;
+                }
             }
 
             // Calculate Opening Balance based on account type
@@ -109,6 +111,16 @@ class ReportController extends Controller
                 ->orderBy('e1.created_at')
                 ->get();
 
+            // Cash/bank sides of party payments have a null ledger party_id. Resolve the
+            // party through the payment so the account ledger still identifies who paid/received.
+            $paymentIds = $entries->where('reference_type', 'payment')->pluck('reference_id')->unique();
+            $paymentsById = $paymentIds->isEmpty()
+                ? collect()
+                : \App\Models\Payment::with('party')->whereIn('id', $paymentIds)->get()->keyBy('id');
+            foreach ($entries as $entry) {
+                $entry->report_party = $entry->party ?? $paymentsById->get($entry->reference_id)?->party;
+            }
+
             $totalDebit = $entries->sum('debit');
             $totalCredit = $entries->sum('credit');
         }
@@ -141,7 +153,9 @@ class ReportController extends Controller
     public function partyLedger(Request $request)
     {
         $parties = Party::where('status', true)->orderBy('name')->get();
+        $warehouses = \App\Models\Warehouse::orderBy('name')->get();
         $selectedPartyId = $request->party_id;
+        $selectedWarehouseId = $request->warehouse_id;
         $startDate = $request->start_date ?? now()->startOfMonth()->toDateString();
         $endDate = $request->end_date ?? now()->toDateString();
         
@@ -153,15 +167,22 @@ class ReportController extends Controller
         if ($selectedPartyId) {
             $party = Party::findOrFail($selectedPartyId);
             
-            // 1. Base Opening Balance from Party Model
-            $baseOpening = $party->opening_balance;
-            if ($party->balance_type === 'credit') {
-                $baseOpening = -$baseOpening;
+            // Party opening balances are global and do not belong to an individual warehouse.
+            $baseOpening = 0;
+            if (!$selectedWarehouseId) {
+                $baseOpening = $party->opening_balance;
+                if ($party->balance_type === 'credit') {
+                    $baseOpening = -$baseOpening;
+                }
             }
 
             // 2. Add impact of all ledger entries BEFORE start date
-            $previousImpact = LedgerEntry::where('party_id', $selectedPartyId)
-                ->where('date', '<', $startDate)
+            $previousImpactQuery = LedgerEntry::where('party_id', $selectedPartyId)
+                ->where('date', '<', $startDate);
+            if ($selectedWarehouseId) {
+                $previousImpactQuery->where('warehouse_id', $selectedWarehouseId);
+            }
+            $previousImpact = $previousImpactQuery
                 ->select(DB::raw('SUM(debit) - SUM(credit) as net_impact'))
                 ->first()
                 ->net_impact ?? 0;
@@ -169,11 +190,15 @@ class ReportController extends Controller
             $openingBalance = $baseOpening + $previousImpact;
 
             // 3. Get entries for the selected range
-            $entries = LedgerEntry::from('ledger_entries as e1')
+            $entriesQuery = LedgerEntry::from('ledger_entries as e1')
                 ->with(['warehouse'])
                 ->where('e1.party_id', $selectedPartyId)
-                ->whereBetween('e1.date', [$startDate, $endDate])
-                ->select('e1.*')
+                ->whereBetween('e1.date', [$startDate, $endDate]);
+            if ($selectedWarehouseId) {
+                $entriesQuery->where('e1.warehouse_id', $selectedWarehouseId);
+            }
+
+            $entries = $entriesQuery->select('e1.*')
                 ->addSelect([
                     'contra_account_name' => LedgerEntry::from('ledger_entries as e2')
                         ->select('chart_of_accounts.name')
@@ -197,6 +222,38 @@ class ReportController extends Controller
                 ->orderBy('e1.created_at')
                 ->get();
 
+            // Attach invoice products to their purchase/sale ledger rows in batches.
+            // Payments remain amount-only entries because they do not own product lines.
+            $purchaseIds = $entries->where('reference_type', 'purchase')->pluck('reference_id')->unique();
+            $saleIds = $entries->where('reference_type', 'sale')->pluck('reference_id')->unique();
+
+            $purchasesById = $purchaseIds->isEmpty()
+                ? collect()
+                : \App\Models\Purchase::with('items.product.unit')->whereIn('id', $purchaseIds)->get()->keyBy('id');
+            $salesById = $saleIds->isEmpty()
+                ? collect()
+                : \App\Models\Sale::with('items.product.unit')->whereIn('id', $saleIds)->get()->keyBy('id');
+
+            foreach ($entries as $entry) {
+                $entry->invoice_summary = null;
+                if (strtolower($entry->reference_type) === 'purchase') {
+                    $entry->product_lines = $purchasesById->get($entry->reference_id)?->items ?? collect();
+                } elseif (strtolower($entry->reference_type) === 'sale') {
+                    $sale = $salesById->get($entry->reference_id);
+                    $entry->product_lines = $sale?->items ?? collect();
+                    if ($sale) {
+                        $entry->invoice_summary = [
+                            'subtotal' => (float) $sale->items->sum('total'),
+                            'discount' => (float) $sale->discount_amount,
+                            'delivery_charges' => (float) ($sale->delivery_charges ?? 0),
+                            'grand_total' => (float) $sale->total_amount,
+                        ];
+                    }
+                } else {
+                    $entry->product_lines = collect();
+                }
+            }
+
             $totalDebit = $entries->sum('debit');
             $totalCredit = $entries->sum('credit');
         }
@@ -204,7 +261,9 @@ class ReportController extends Controller
         $settings = Setting::first();
         $data = compact(
             'parties', 
+            'warehouses',
             'selectedPartyId', 
+            'selectedWarehouseId',
             'startDate', 
             'endDate', 
             'entries', 
@@ -838,11 +897,11 @@ class ReportController extends Controller
                 if ($warehouseId) $q->where('warehouse_id', $warehouseId);
             })->with(['sale.party']);
         foreach ($saleQuery->get() as $si) {
-            // SaleItem->total is qty*price BEFORE the sale-level discount. Prorate it by the
-            // sale's actual discount ratio so revenue here matches what's really credited to
-            // the Sales ledger account (Sale->total_amount = subtotal - discount_amount).
-            $saleSubtotal = (float)$si->sale->total_amount + (float)$si->sale->discount_amount;
-            $discountRatio = $saleSubtotal > 0 ? ((float)$si->sale->total_amount / $saleSubtotal) : 1;
+            // SaleItem->total is before discount and excludes delivery charges. Allocate only
+            // the net goods revenue across products so delivery is not counted as product revenue.
+            $netGoodsAmount = max(0, (float) $si->sale->total_amount - (float) ($si->sale->delivery_charges ?? 0));
+            $saleSubtotal = $netGoodsAmount + (float) $si->sale->discount_amount;
+            $discountRatio = $saleSubtotal > 0 ? ($netGoodsAmount / $saleSubtotal) : 1;
 
             $movements->push([
                 'date' => $si->sale->date,
@@ -864,8 +923,9 @@ class ReportController extends Controller
             })->with(['salesReturn.party', 'salesReturn.sale']);
         foreach ($srQuery->get() as $sri) {
             $originalSale = $sri->salesReturn->sale;
-            $saleSubtotal = (float)$originalSale->total_amount + (float)$originalSale->discount_amount;
-            $discountRatio = $saleSubtotal > 0 ? ((float)$originalSale->total_amount / $saleSubtotal) : 1;
+            $netGoodsAmount = max(0, (float) $originalSale->total_amount - (float) ($originalSale->delivery_charges ?? 0));
+            $saleSubtotal = $netGoodsAmount + (float) $originalSale->discount_amount;
+            $discountRatio = $saleSubtotal > 0 ? ($netGoodsAmount / $saleSubtotal) : 1;
 
             $movements->push([
                 'date' => $sri->salesReturn->date,
@@ -1450,11 +1510,18 @@ class ReportController extends Controller
         return view('reports.products_summary', compact('products', 'startDate', 'endDate', 'search'));
     }
 
-    private function partyBalanceAsOf(Party $party, string $asOfDate): float
+    private function partyAccountBalanceAsOf(Party $party, ?int $accountId, string $asOfDate, bool $includeOpeningBalance): float
     {
-        $baseOpening = $party->balance_type === 'credit' ? -$party->opening_balance : $party->opening_balance;
+        $baseOpening = $includeOpeningBalance
+            ? ($party->balance_type === 'credit' ? -$party->opening_balance : $party->opening_balance)
+            : 0;
+
+        if (!$accountId) {
+            return $baseOpening;
+        }
 
         $impact = LedgerEntry::where('party_id', $party->id)
+            ->where('account_id', $accountId)
             ->where('date', '<=', $asOfDate)
             ->select(DB::raw('SUM(debit) - SUM(credit) as net_impact'))
             ->first()
@@ -1519,8 +1586,14 @@ class ReportController extends Controller
         $apAccountId = \App\Models\ChartOfAccount::where('name', 'Accounts Payable')->value('id');
 
         $receivableRows = [];
-        $customers = Party::where('type', 'customer')->get();
-        foreach ($customers as $party) {
+        $receivablePartyIds = LedgerEntry::where('account_id', $arAccountId)
+            ->whereNotNull('party_id')
+            ->distinct()
+            ->pluck('party_id');
+        $receivableParties = Party::whereIn('id', $receivablePartyIds)
+            ->orWhere('type', 'customer')
+            ->get();
+        foreach ($receivableParties as $party) {
             $items = LedgerEntry::where('party_id', $party->id)
                 ->where('account_id', $arAccountId)
                 ->where('debit', '>', 0)
@@ -1528,12 +1601,19 @@ class ReportController extends Controller
                 ->get(['date', 'debit'])
                 ->map(fn ($e) => ['date' => $e->date, 'amount' => (float) $e->debit]);
 
-            $openingSigned = $party->balance_type === 'debit' ? $party->opening_balance : -$party->opening_balance;
+            $openingSigned = $party->type === 'customer'
+                ? ($party->balance_type === 'debit' ? $party->opening_balance : -$party->opening_balance)
+                : 0;
             if ($openingSigned > 0.01) {
                 $items->push(['date' => optional($party->created_at)->toDateString() ?? $asOfDate, 'amount' => round($openingSigned, 2)]);
             }
 
-            $outstanding = round(max(0, $this->partyBalanceAsOf($party, $asOfDate)), 2);
+            $outstanding = round(max(0, $this->partyAccountBalanceAsOf(
+                $party,
+                $arAccountId,
+                $asOfDate,
+                $party->type === 'customer'
+            )), 2);
             $row = $this->buildAgingRow($party, $items, $outstanding, $asOfDate);
             if ($row) {
                 $receivableRows[$party->id] = $row;
@@ -1542,7 +1622,13 @@ class ReportController extends Controller
         $receivables = collect($receivableRows)->sortByDesc('total')->values();
 
         $payableRows = [];
-        $vendorsAndCargo = Party::whereIn('type', ['vendor', 'cargo'])->get();
+        $payablePartyIds = LedgerEntry::where('account_id', $apAccountId)
+            ->whereNotNull('party_id')
+            ->distinct()
+            ->pluck('party_id');
+        $vendorsAndCargo = Party::whereIn('id', $payablePartyIds)
+            ->orWhereIn('type', ['vendor', 'cargo'])
+            ->get();
         foreach ($vendorsAndCargo as $party) {
             $items = LedgerEntry::where('party_id', $party->id)
                 ->where('account_id', $apAccountId)
@@ -1551,12 +1637,19 @@ class ReportController extends Controller
                 ->get(['date', 'credit'])
                 ->map(fn ($e) => ['date' => $e->date, 'amount' => (float) $e->credit]);
 
-            $openingSigned = $party->balance_type === 'credit' ? $party->opening_balance : -$party->opening_balance;
+            $openingSigned = in_array($party->type, ['vendor', 'cargo'], true)
+                ? ($party->balance_type === 'credit' ? $party->opening_balance : -$party->opening_balance)
+                : 0;
             if ($openingSigned > 0.01) {
                 $items->push(['date' => optional($party->created_at)->toDateString() ?? $asOfDate, 'amount' => round($openingSigned, 2)]);
             }
 
-            $outstanding = round(max(0, -$this->partyBalanceAsOf($party, $asOfDate)), 2);
+            $outstanding = round(max(0, -$this->partyAccountBalanceAsOf(
+                $party,
+                $apAccountId,
+                $asOfDate,
+                in_array($party->type, ['vendor', 'cargo'], true)
+            )), 2);
             $row = $this->buildAgingRow($party, $items, $outstanding, $asOfDate);
             if ($row) {
                 $payableRows[$party->id] = $row;
@@ -1621,24 +1714,94 @@ class ReportController extends Controller
 
         $entries = $query->orderBy('date')->orderBy('created_at')->get();
 
-        // Attach resolved salesman to each entry for display
+        // Load related invoices once so names and their product lines can be shown per entry.
         $refSaleIds = $entries->where('reference_type', 'sale')->pluck('reference_id')->unique();
-        $salesMap = \App\Models\Sale::with('salesman')->whereIn('id', $refSaleIds)->get()->keyBy('id');
-
+        $refPurchaseIds = $entries->where('reference_type', 'purchase')->pluck('reference_id')->unique();
         $refPaymentIds = $entries->where('reference_type', 'payment')->pluck('reference_id')->unique();
-        $paymentsMap = \App\Models\Payment::with('salesman')->whereIn('id', $refPaymentIds)->get()->keyBy('id');
+
+        $salesMap = $refSaleIds->isEmpty()
+            ? collect()
+            : \App\Models\Sale::with(['salesman', 'party', 'items.product.unit'])->whereIn('id', $refSaleIds)->get()->keyBy('id');
+        $purchasesMap = $refPurchaseIds->isEmpty()
+            ? collect()
+            : \App\Models\Purchase::with(['party', 'items.product.unit'])->whereIn('id', $refPurchaseIds)->get()->keyBy('id');
+        $paymentsMap = $refPaymentIds->isEmpty()
+            ? collect()
+            : \App\Models\Payment::with(['salesman', 'party'])->whereIn('id', $refPaymentIds)->get()->keyBy('id');
+
+        $allocationsByPayment = $refPaymentIds->isEmpty()
+            ? collect()
+            : \App\Models\PaymentAllocation::whereIn('payment_id', $refPaymentIds)
+                ->whereIn('allocatable_type', [\App\Models\Sale::class, \App\Models\Purchase::class])
+                ->get()
+                ->groupBy('payment_id');
+
+        $allocatedSaleIds = $allocationsByPayment->flatten(1)
+            ->where('allocatable_type', \App\Models\Sale::class)
+            ->pluck('allocatable_id')->unique();
+        $allocatedPurchaseIds = $allocationsByPayment->flatten(1)
+            ->where('allocatable_type', \App\Models\Purchase::class)
+            ->pluck('allocatable_id')->unique();
+
+        $allocatedSalesMap = $allocatedSaleIds->isEmpty()
+            ? collect()
+            : \App\Models\Sale::with('items.product.unit')->whereIn('id', $allocatedSaleIds)->get()->keyBy('id');
+        $allocatedPurchasesMap = $allocatedPurchaseIds->isEmpty()
+            ? collect()
+            : \App\Models\Purchase::with('items.product.unit')->whereIn('id', $allocatedPurchaseIds)->get()->keyBy('id');
+
+        $saleProductGroup = function ($sale) {
+            return [
+                'label' => 'Sale #' . $sale->id,
+                'items' => $sale->items,
+                'summary' => [
+                    'subtotal' => (float) $sale->items->sum('total'),
+                    'discount' => (float) $sale->discount_amount,
+                    'delivery_charges' => (float) ($sale->delivery_charges ?? 0),
+                    'grand_total' => (float) $sale->total_amount,
+                ],
+            ];
+        };
 
         foreach ($entries as $entry) {
             $sm = null;
+            $resolvedParty = $entry->party;
+            $productGroups = collect();
+
             if ($entry->reference_type === 'sale' && isset($salesMap[$entry->reference_id])) {
-                $sm = $salesMap[$entry->reference_id]->salesman;
+                $sale = $salesMap[$entry->reference_id];
+                $sm = $sale->salesman;
+                $resolvedParty = $resolvedParty ?: $sale->party;
+                $productGroups->push($saleProductGroup($sale));
+            } elseif ($entry->reference_type === 'purchase' && isset($purchasesMap[$entry->reference_id])) {
+                $purchase = $purchasesMap[$entry->reference_id];
+                $resolvedParty = $resolvedParty ?: $purchase->party;
+                $productGroups->push(['label' => 'Purchase #' . $purchase->id, 'items' => $purchase->items]);
             } elseif ($entry->reference_type === 'payment' && isset($paymentsMap[$entry->reference_id])) {
-                $sm = $paymentsMap[$entry->reference_id]->salesman;
+                $payment = $paymentsMap[$entry->reference_id];
+                $sm = $payment->salesman;
+                $resolvedParty = $resolvedParty ?: $payment->party;
+
+                foreach ($allocationsByPayment->get($payment->id, collect()) as $allocation) {
+                    if ($allocation->allocatable_type === \App\Models\Sale::class) {
+                        $invoice = $allocatedSalesMap->get($allocation->allocatable_id);
+                        if ($invoice) {
+                            $productGroups->push($saleProductGroup($invoice));
+                        }
+                    } elseif ($allocation->allocatable_type === \App\Models\Purchase::class) {
+                        $invoice = $allocatedPurchasesMap->get($allocation->allocatable_id);
+                        if ($invoice) {
+                            $productGroups->push(['label' => 'Purchase #' . $invoice->id, 'items' => $invoice->items]);
+                        }
+                    }
+                }
             }
             if (!$sm && $entry->party && $entry->party->salesman) {
                 $sm = $entry->party->salesman;
             }
+            $entry->resolved_party = $resolvedParty;
             $entry->resolved_salesman = $sm;
+            $entry->product_groups = $productGroups;
         }
 
         $accountSummary = $entries->groupBy('account_id')->map(function ($group) {
@@ -1877,9 +2040,16 @@ class ReportController extends Controller
         $commissionOnSales = round($totalSales * ($commissionRate / 100), 2);
         $commissionOnRecovery = round($totalCollected * ($commissionRate / 100), 2);
 
-        // Active customer route recovery list (customers with outstanding receivable)
-        $routeQuery = Party::where('type', 'customer')
-            ->where('status', true);
+        // Recovery route follows receivable ledger activity, including sales to vendor parties.
+        $arAccountId = \App\Models\ChartOfAccount::where('name', 'Accounts Receivable')->value('id');
+        $routeReceivablePartyIds = LedgerEntry::where('account_id', $arAccountId)
+            ->whereNotNull('party_id')
+            ->distinct()
+            ->pluck('party_id');
+        $routeQuery = Party::where('status', true)
+            ->where(function ($query) use ($routeReceivablePartyIds) {
+                $query->where('type', 'customer')->orWhereIn('id', $routeReceivablePartyIds);
+            });
 
         if ($selectedSalesmanId) {
             $routeQuery->where('salesman_id', $selectedSalesmanId);
@@ -1887,8 +2057,13 @@ class ReportController extends Controller
 
         $routeCustomers = $routeQuery->with('salesman')
             ->get()
-            ->map(function ($c) {
-                $c->current_bal = (float)$c->getCurrentBalance();
+            ->map(function ($c) use ($arAccountId) {
+                $c->current_bal = (float) $this->partyAccountBalanceAsOf(
+                    $c,
+                    $arAccountId,
+                    now()->toDateString(),
+                    $c->type === 'customer'
+                );
                 return $c;
             })
             ->filter(fn ($c) => $c->current_bal > 0)

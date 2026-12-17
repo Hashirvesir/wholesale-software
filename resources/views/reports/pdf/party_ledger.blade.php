@@ -15,6 +15,9 @@
                 <td style="border: none; width: 50%; text-align: right;">
                     <strong>Period:</strong> {{ \Carbon\Carbon::parse($startDate)->format('d M, Y') }} to
                     {{ \Carbon\Carbon::parse($endDate)->format('d M, Y') }}<br>
+                    @if ($selectedWarehouseId)
+                        <strong>Warehouse:</strong> {{ $warehouses->firstWhere('id', $selectedWarehouseId)?->name }}<br>
+                    @endif
                     <strong>Opening Balance:</strong> {{ $settings->currency_symbol }}
                     {{ number_format(abs($openingBalance), 2) }} {{ $openingBalance >= 0 ? 'Rec' : 'Pay' }}
                 </td>
@@ -53,6 +56,35 @@
                     <td class="text-right">{{ number_format(abs($currentBalance), 2) }}
                         {{ $currentBalance >= 0 ? 'Rec' : 'Pay' }}</td>
                 </tr>
+                @if ($entry->product_lines->isNotEmpty() || $entry->invoice_summary)
+                    <tr>
+                        <td colspan="6" style="padding: 4px 8px 8px 12px; background: #fafafa; font-size: 10px;">
+                            @if ($entry->invoice_summary)
+                                <div style="margin-bottom: 5px; color: #4338ca;">
+                                    <strong>Items Subtotal:</strong> {{ number_format($entry->invoice_summary['subtotal'], 2) }}
+                                    @if ($entry->invoice_summary['discount'] > 0)
+                                        &nbsp; | &nbsp; <strong>Discount:</strong> -{{ number_format($entry->invoice_summary['discount'], 2) }}
+                                    @endif
+                                    @if ($entry->invoice_summary['delivery_charges'] > 0)
+                                        &nbsp; | &nbsp; <strong>Delivery Charges:</strong> +{{ number_format($entry->invoice_summary['delivery_charges'], 2) }}
+                                    @endif
+                                    &nbsp; | &nbsp; <strong>Grand Total:</strong> {{ number_format($entry->invoice_summary['grand_total'], 2) }}
+                                </div>
+                            @endif
+                            @if ($entry->product_lines->isNotEmpty())
+                                <strong>Products:</strong>
+                            @endif
+                            @foreach ($entry->product_lines as $line)
+                                <div style="padding: 2px 0;">
+                                    {{ $line->product->name ?? 'Product' }} —
+                                    {{ number_format((float) $line->qty, 2) }} {{ $line->product->unit->short_name ?? '' }} ×
+                                    {{ number_format((float) (strtolower($entry->reference_type) === 'purchase' ? $line->price_pkr : $line->price), 2) }} =
+                                    {{ number_format((float) $line->total, 2) }}
+                                </div>
+                            @endforeach
+                        </td>
+                    </tr>
+                @endif
             @endforeach
         </tbody>
         <tfoot>

@@ -106,13 +106,13 @@ class PaymentController extends Controller implements HasMiddleware
             }
 
             $sales = Sale::where('party_id', $partyId)
-                ->whereRaw('paid_amount < (total_amount - discount_amount)')
+                ->whereRaw('paid_amount < total_amount')
                 ->orderBy('date', 'asc')
                 ->orderBy('id', 'asc')
                 ->get();
 
             foreach ($sales as $sale) {
-                $net = (float)$sale->total_amount - (float)$sale->discount_amount;
+                $net = (float) $sale->total_amount;
                 $due = max(0, $net - (float)$sale->paid_amount);
                 $invoices[] = [
                     'type' => 'sale',
@@ -296,10 +296,10 @@ class PaymentController extends Controller implements HasMiddleware
             $receivableAcc = ChartOfAccount::where('name', 'Accounts Receivable')->first();
             $payableAcc = ChartOfAccount::where('name', 'Accounts Payable')->first();
 
-            // Determine which account to hit based on Party Type
-            // Customers -> Accounts Receivable
-            // Vendors/Cargo -> Accounts Payable
-            $partyAccount = ($party->type === 'customer') ? $receivableAcc : $payableAcc;
+            // The payment direction follows the balance being settled: received money
+            // offsets receivables (sales/repairs), while paid money offsets payables (purchases).
+            // This also supports sales to vendor parties and purchases from customer parties.
+            $partyAccount = $payment->payment_type === 'received' ? $receivableAcc : $payableAcc;
 
             if ($payment->payment_type === 'received') {
                 // Received Payment: Debit Cash/Bank, Credit Party Account
@@ -391,7 +391,7 @@ class PaymentController extends Controller implements HasMiddleware
                             } elseif ($type === 'sale') {
                                 $sale = Sale::where('id', $targetId)->where('party_id', $payment->party_id)->first();
                                 if ($sale) {
-                                    $due = max(0, ((float)$sale->total_amount - (float)$sale->discount_amount) - (float)$sale->paid_amount);
+                                    $due = max(0, (float) $sale->total_amount - (float) $sale->paid_amount);
                                     if ($due > 0) {
                                         $actual = min($amountToApply, $due);
                                         $sale->paid_amount += $actual;
@@ -439,7 +439,7 @@ class PaymentController extends Controller implements HasMiddleware
                             ->get();
 
                         $pendingSales = Sale::where('party_id', $payment->party_id)
-                            ->whereRaw('paid_amount < (total_amount - discount_amount)')
+                            ->whereRaw('paid_amount < total_amount')
                             ->orderBy('date', 'asc')
                             ->orderBy('id', 'asc')
                             ->get();
@@ -454,7 +454,7 @@ class PaymentController extends Controller implements HasMiddleware
                             ]);
                         }
                         foreach ($pendingSales as $s) {
-                            $due = max(0, ((float)$s->total_amount - (float)$s->discount_amount) - (float)$s->paid_amount);
+                            $due = max(0, (float) $s->total_amount - (float) $s->paid_amount);
                             $combined->push([
                                 'type' => 'sale',
                                 'sort_date' => $s->date ? $s->date . ' 00:00:00' : $s->created_at->toDateTimeString(),

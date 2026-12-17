@@ -144,7 +144,7 @@
                         <button type="button" @click="activeTab = 'route'"
                             class="pb-3 border-b-2 transition"
                             :class="activeTab === 'route' ? 'border-indigo-600 text-indigo-600 dark:text-indigo-400' : 'border-transparent text-gray-500 hover:text-gray-700'">
-                            Daily Recovery Route Sheet ({{ $routeCustomers->count() }} Outstanding Customers)
+                            Daily Recovery Route Sheet ({{ $routeCustomers->count() }} Outstanding Parties)
                         </button>
                     </div>
 
@@ -156,7 +156,7 @@
                                     <tr>
                                         <th class="px-4 py-3 text-left">Date</th>
                                         <th class="px-4 py-3 text-left">Invoice #</th>
-                                        <th class="px-4 py-3 text-left">Customer</th>
+                                        <th class="px-4 py-3 text-left">Party</th>
                                         <th class="px-4 py-3 text-left">Warehouse / Shop</th>
                                         <th class="px-4 py-3 text-right">Invoice Total</th>
                                         <th class="px-4 py-3 text-right">Paid Amount</th>
@@ -197,7 +197,7 @@
                                     <tr>
                                         <th class="px-4 py-3 text-left">Date</th>
                                         <th class="px-4 py-3 text-left">Voucher #</th>
-                                        <th class="px-4 py-3 text-left">Customer</th>
+                                        <th class="px-4 py-3 text-left">Party</th>
                                         <th class="px-4 py-3 text-left">Deposited Into Account</th>
                                         <th class="px-4 py-3 text-right">Amount Collected</th>
                                         <th class="px-4 py-3 text-left">Notes</th>
@@ -232,7 +232,7 @@
                         <div class="mb-4 p-4 rounded-xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                             <div>
                                 <div class="text-sm font-bold text-blue-900 dark:text-blue-200 flex items-center gap-2">
-                                    <span>Daily Customer Recovery Route Sheet</span>
+                                    <span>Daily Party Recovery Route Sheet</span>
                                     @if ($selectedSalesman)
                                         <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-blue-200 dark:bg-blue-900 text-blue-900 dark:text-blue-100">
                                             {{ $selectedSalesman->name }}
@@ -240,7 +240,7 @@
                                     @endif
                                 </div>
                                 <div class="text-xs text-blue-700 dark:text-blue-300 mt-0.5">
-                                    Total Outstanding Target: <strong class="text-red-600 dark:text-red-400">Rs. {{ number_format($routeCustomers->sum('current_bal'), 2) }}</strong> across {{ $routeCustomers->count() }} customer(s)
+                                    Total Outstanding Target: <strong class="text-red-600 dark:text-red-400">Rs. {{ number_format($routeCustomers->sum('current_bal'), 2) }}</strong> across {{ $routeCustomers->count() }} party/parties
                                 </div>
                             </div>
                             <div class="flex items-center gap-2">
@@ -256,7 +256,7 @@
                                 <thead class="bg-gray-50 dark:bg-gray-900/60 text-[10px] uppercase font-bold text-gray-500">
                                     <tr>
                                         <th class="px-3 py-3 text-center w-12">#</th>
-                                        <th class="px-4 py-3 text-left">Customer Name</th>
+                                        <th class="px-4 py-3 text-left">Party Name</th>
                                         <th class="px-4 py-3 text-left">Phone / Contact</th>
                                         <th class="px-4 py-3 text-left">Market Address</th>
                                         @if(!$selectedSalesman)
@@ -264,7 +264,7 @@
                                         @endif
                                         <th class="px-4 py-3 text-right">Outstanding Receivable</th>
                                         <th class="px-4 py-3 text-center w-36">Amount Collected (Rs)</th>
-                                        <th class="px-4 py-3 text-center w-36">Customer Signature</th>
+                                        <th class="px-4 py-3 text-center w-36">Party Signature</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-gray-100 dark:divide-gray-800">

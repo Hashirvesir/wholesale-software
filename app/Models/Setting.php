@@ -28,6 +28,7 @@ class Setting extends Model
         'show_sale_time',
         'hide_zero_stock_in_sale',
         'hide_negative_stock_in_sale',
+        'allow_cross_party_transactions',
         'walk_in_customer_id',
         'shop_warehouse_id',
     ];
@@ -36,6 +37,7 @@ class Setting extends Model
         'show_sale_time' => 'boolean',
         'hide_zero_stock_in_sale' => 'boolean',
         'hide_negative_stock_in_sale' => 'boolean',
+        'allow_cross_party_transactions' => 'boolean',
     ];
 
     public function walkInCustomer()

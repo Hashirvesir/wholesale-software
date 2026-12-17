@@ -273,15 +273,16 @@ class ChequeController extends Controller implements HasMiddleware
             ]);
 
             // 2. Post Double-Entry Ledger Entries
-            $partyAccountName = ($party->type === 'customer') ? 'Accounts Receivable' : 'Accounts Payable';
+            $partyAccountName = $paymentType === 'received' ? 'Accounts Receivable' : 'Accounts Payable';
             $partyAccount = ChartOfAccount::where('name', $partyAccountName)->first();
 
             if (!$partyAccount) {
+                $isReceivable = $paymentType === 'received';
                 $partyAccount = ChartOfAccount::create([
                     'name' => $partyAccountName,
-                    'type' => ($party->type === 'customer') ? 'Asset' : 'Liability',
+                    'type' => $isReceivable ? 'Asset' : 'Liability',
                     'opening_balance' => 0,
-                    'balance_type' => ($party->type === 'customer') ? 'debit' : 'credit',
+                    'balance_type' => $isReceivable ? 'debit' : 'credit',
                     'status' => true,
                 ]);
             }

@@ -380,7 +380,7 @@ class McpPaymentTools
             ['type' => 'Liability', 'opening_balance' => 0, 'balance_type' => 'credit', 'status' => true]
         );
 
-        $partyAccount = ($party->type === 'customer') ? $receivableAcc : $payableAcc;
+        $partyAccount = $payment->payment_type === 'received' ? $receivableAcc : $payableAcc;
 
         if ($payment->payment_type === 'received') {
             LedgerEntry::create([
@@ -459,7 +459,7 @@ class McpPaymentTools
                 if (!$sale) {
                     throw new \InvalidArgumentException("Sale #{$id} not found for party {$party->name}.");
                 }
-                $due = max(0, ((float) $sale->total_amount - (float) $sale->discount_amount) - (float) $sale->paid_amount);
+                $due = max(0, (float) $sale->total_amount - (float) $sale->paid_amount);
                 if ($amt > $due + 0.01) {
                     throw new \InvalidArgumentException("Allocation {$amt} exceeds due {$due} on Sale #{$id}.");
                 }
@@ -514,14 +514,14 @@ class McpPaymentTools
             }
 
             $saleQuery = Sale::where('party_id', $partyId)
-                ->whereRaw('paid_amount < (total_amount - discount_amount)')
+                ->whereRaw('paid_amount < total_amount')
                 ->orderBy('date', 'asc')
                 ->orderBy('id', 'asc');
             if ($lock) {
                 $saleQuery->lockForUpdate();
             }
             foreach ($saleQuery->get() as $s) {
-                $due = max(0, ((float) $s->total_amount - (float) $s->discount_amount) - (float) $s->paid_amount);
+                $due = max(0, (float) $s->total_amount - (float) $s->paid_amount);
                 if ($due <= 0) {
                     continue;
                 }
@@ -691,7 +691,7 @@ class McpPaymentTools
             if (!$sale) {
                 return null;
             }
-            $due = max(0, ((float) $sale->total_amount - (float) $sale->discount_amount) - (float) $sale->paid_amount);
+            $due = max(0, (float) $sale->total_amount - (float) $sale->paid_amount);
             if ($due <= 0) {
                 return null;
             }
