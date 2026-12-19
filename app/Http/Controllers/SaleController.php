@@ -429,11 +429,15 @@ class SaleController extends Controller implements HasMiddleware
         });
         $userWarehouseId = auth()->user()?->warehouse_id;
         $warehouses = $userWarehouseId ? Warehouse::where('id', $userWarehouseId)->get() : Warehouse::all();
-        $products = Product::with('stocks')->get()->map(function($product) {
-            $product->current_stock = $product->getCurrentStock();
-            $product->warehouse_stocks = $product->stocks->pluck('qty', 'warehouse_id');
-            $product->warehouse_costs = $product->stocks->pluck('avg_cost', 'warehouse_id');
-            return $product;
+        $products = Product::query()
+            ->select(['id', 'name', 'sku', 'barcode', 'sale_price'])
+            ->with(['stocks:id,product_id,warehouse_id,qty,avg_cost'])
+            ->get()
+            ->map(function($product) {
+                $product->warehouse_stocks = $product->stocks->pluck('qty', 'warehouse_id');
+                $product->warehouse_costs = $product->stocks->pluck('avg_cost', 'warehouse_id');
+                $product->unsetRelation('stocks');
+                return $product;
         });
         $sale->load(['items.product']);
 

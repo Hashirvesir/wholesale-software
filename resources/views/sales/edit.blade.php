@@ -553,6 +553,18 @@
                     return this.walkInCustomerId && this.party_id == this.walkInCustomerId;
                 },
                 init: function() {
+                    // Build lookups once. Product search renders inside every invoice row.
+                    this.productsById = {};
+                    this.products.forEach(product => {
+                        this.productsById[String(product.id)] = product;
+                    });
+
+                    this.originalQtyByProduct = {};
+                    this.originalStockItems.forEach(line => {
+                        const id = String(line.product_id);
+                        this.originalQtyByProduct[id] = (this.originalQtyByProduct[id] || 0) + (parseFloat(line.qty) || 0);
+                    });
+
                     this.$watch('party_id', (val) => {
                         this.items.forEach((it, idx) => {
                             if (it.product_id) {
@@ -577,6 +589,8 @@
                 originalStockItems: @json($originalStockItems),
                 originalWarehouseId: {{ (int) $sale->warehouse_id }},
                 products: @json($products),
+                productsById: {},
+                originalQtyByProduct: {},
                 customers: @json($customers),
                 currency: '{{ $settings->currency_symbol }}',
                 hideZeroStock: {{ ($settings && $settings->hide_zero_stock_in_sale) ? 'true' : 'false' }},
@@ -629,7 +643,7 @@
                     if (!search || search === '') return [];
                     const s = search.toLowerCase();
                     return this.products.filter(p => {
-                        const whStock = this.getAvailableStockForProduct(p.id);
+                        const whStock = this.getAvailableStockForProduct(p.id, p);
 
                         if (this.hideZeroStock && whStock === 0) return false;
                         if (this.hideNegativeStock && whStock < 0) return false;
@@ -779,17 +793,13 @@
                     return this.getAvailableStockForProduct(item.product_id).toFixed(2);
                 },
 
-                getAvailableStockForProduct: function(productId) {
+                getAvailableStockForProduct: function(productId, product = null) {
                     if (!productId || !this.warehouse_id) return 0;
-                    const product = this.products.find(p => p.id == productId);
-                    if (!product || !product.warehouse_stocks) return 0;
-                    const onHand = parseFloat(product.warehouse_stocks[this.warehouse_id] || 0);
+                    const stockProduct = product || this.productsById[String(productId)];
+                    if (!stockProduct || !stockProduct.warehouse_stocks) return 0;
+                    const onHand = parseFloat(stockProduct.warehouse_stocks[this.warehouse_id] || 0);
                     const restoredFromThisSale = this.warehouse_id == this.originalWarehouseId
-                        ? this.originalStockItems.reduce((sum, line) => {
-                            return line.product_id == productId
-                                ? sum + (parseFloat(line.qty) || 0)
-                                : sum;
-                        }, 0)
+                        ? (this.originalQtyByProduct[String(productId)] || 0)
                         : 0;
                     return onHand + restoredFromThisSale;
                 },
