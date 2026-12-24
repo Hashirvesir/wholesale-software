@@ -581,6 +581,7 @@
                                         placeholder="0.00" />
                                 </div>
                             </div>
+                            <p class="-mt-2 text-[10px] text-gray-500">Delivery charges are included in the bill total.</p>
 
                             <!-- Discount Input with Quick Buttons -->
                             <div class="bg-gray-50 dark:bg-gray-900/50 p-2.5 rounded-lg border border-gray-200 dark:border-gray-700">
