@@ -1534,7 +1534,7 @@ class ReportController extends Controller
     // opening balance, etc), oldest-first. If the dated items don't fully cover the balance
     // (e.g. a due amount with no linked invoice at all), the shortfall is still included so the
     // report's total always reconciles with the ledger/Account Ledger balance.
-    private function buildAgingRow(Party $party, \Illuminate\Support\Collection $items, float $outstanding, string $asOfDate): ?array
+    private function buildAgingRow(Party $party, \Illuminate\Support\Collection $items, float $outstanding, string $asOfDate, array $cutoffs): ?array
     {
         if ($outstanding <= 0.01) {
             return null;
@@ -1548,7 +1548,7 @@ class ReportController extends Controller
         }
 
         $paidPool = round($items->sum('amount'), 2) - $outstanding;
-        $row = ['party' => $party, 'bucket_0_30' => 0, 'bucket_31_60' => 0, 'bucket_61_90' => 0, 'bucket_90_plus' => 0, 'total' => 0];
+        $row = ['party' => $party, 'bucket_1' => 0, 'bucket_2' => 0, 'bucket_3' => 0, 'bucket_4' => 0, 'total' => 0];
 
         foreach ($items as $item) {
             $due = $item['amount'] - min($paidPool, $item['amount']);
@@ -1558,14 +1558,14 @@ class ReportController extends Controller
             }
 
             $days = \Carbon\Carbon::parse($item['date'])->diffInDays(\Carbon\Carbon::parse($asOfDate));
-            if ($days <= 30) {
-                $row['bucket_0_30'] += $due;
-            } elseif ($days <= 60) {
-                $row['bucket_31_60'] += $due;
-            } elseif ($days <= 90) {
-                $row['bucket_61_90'] += $due;
+            if ($days <= $cutoffs[0]) {
+                $row['bucket_1'] += $due;
+            } elseif ($days <= $cutoffs[1]) {
+                $row['bucket_2'] += $due;
+            } elseif ($days <= $cutoffs[2]) {
+                $row['bucket_3'] += $due;
             } else {
-                $row['bucket_90_plus'] += $due;
+                $row['bucket_4'] += $due;
             }
             $row['total'] += $due;
         }
@@ -1575,7 +1575,24 @@ class ReportController extends Controller
 
     public function agingReport(Request $request)
     {
-        $asOfDate = $request->as_of_date ?? now()->toDateString();
+        $validated = $request->validate([
+            'as_of_date' => ['nullable', 'date'],
+            'period_1_days' => ['nullable', 'integer', 'min:1', 'max:3650'],
+            'period_2_days' => ['nullable', 'integer', 'min:2', 'max:3650'],
+            'period_3_days' => ['nullable', 'integer', 'min:3', 'max:3650'],
+        ]);
+        $asOfDate = $validated['as_of_date'] ?? now()->toDateString();
+        $cutoffs = [
+            (int) ($validated['period_1_days'] ?? 30),
+            (int) ($validated['period_2_days'] ?? 60),
+            (int) ($validated['period_3_days'] ?? 90),
+        ];
+        if (!($cutoffs[0] < $cutoffs[1] && $cutoffs[1] < $cutoffs[2])) {
+            throw \Illuminate\Validation\ValidationException::withMessages([
+                'period_2_days' => 'Aging period cutoffs must be in ascending order.',
+            ]);
+        }
+        $periodLabels = ['0-' . $cutoffs[0] . ' Days', ($cutoffs[0] + 1) . '-' . $cutoffs[1] . ' Days', ($cutoffs[1] + 1) . '-' . $cutoffs[2] . ' Days', ($cutoffs[2] + 1) . '+ Days'];
 
         // Both sides are aged from Accounts Receivable/Payable ledger entries (not Sale/Purchase
         // rows directly) plus each party's opening balance. This automatically covers cases the
@@ -1614,7 +1631,7 @@ class ReportController extends Controller
                 $asOfDate,
                 $party->type === 'customer'
             )), 2);
-            $row = $this->buildAgingRow($party, $items, $outstanding, $asOfDate);
+            $row = $this->buildAgingRow($party, $items, $outstanding, $asOfDate, $cutoffs);
             if ($row) {
                 $receivableRows[$party->id] = $row;
             }
@@ -1650,7 +1667,7 @@ class ReportController extends Controller
                 $asOfDate,
                 in_array($party->type, ['vendor', 'cargo'], true)
             )), 2);
-            $row = $this->buildAgingRow($party, $items, $outstanding, $asOfDate);
+            $row = $this->buildAgingRow($party, $items, $outstanding, $asOfDate, $cutoffs);
             if ($row) {
                 $payableRows[$party->id] = $row;
             }
@@ -1658,7 +1675,7 @@ class ReportController extends Controller
         $payables = collect($payableRows)->sortByDesc('total')->values();
 
         $settings = Setting::first();
-        $data = compact('receivables', 'payables', 'asOfDate', 'settings');
+        $data = compact('receivables', 'payables', 'asOfDate', 'settings', 'cutoffs', 'periodLabels');
 
         if ($request->has('pdf')) {
             $pdf = Pdf::loadView('reports.pdf.aging', $data)->setPaper('a4', 'landscape');

@@ -430,6 +430,7 @@
                                     <x-text-input id="delivery_charges" x-model.number="delivery_charges"
                                         class="block mt-1 w-full font-bold text-indigo-600 dark:text-indigo-400" type="number"
                                         step="0.01" min="0" name="delivery_charges" placeholder="0.00" />
+                                    <p class="mt-1 text-xs text-gray-500">Added to the sale grand total.</p>
                                 </div>
                             </div>
                             <div

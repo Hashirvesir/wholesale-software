@@ -36,6 +36,14 @@
                         <x-text-input id="as_of_date" name="as_of_date" type="date"
                             class="block mt-1 w-full" :value="$asOfDate" />
                     </div>
+                    @foreach ($cutoffs as $index => $cutoff)
+                        <div class="w-full md:w-36">
+                            <x-input-label for="period_{{ $index + 1 }}_days" :value="__('Period ' . ($index + 1) . ' ends (days)')" />
+                            <x-text-input id="period_{{ $index + 1 }}_days" name="period_{{ $index + 1 }}_days"
+                                type="number" min="{{ $index + 1 }}" max="3650" step="1"
+                                class="block mt-1 w-full" :value="$cutoff" required />
+                        </div>
+                    @endforeach
                     <div class="flex space-x-2">
                         <x-primary-button>{{ __('Generate Report') }}</x-primary-button>
                         <a href="{{ request()->fullUrlWithQuery(['pdf' => 1]) }}" target="_blank"
@@ -64,10 +72,9 @@
                             <thead>
                                 <tr class="bg-gray-50 dark:bg-gray-700/50 text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-widest">
                                     <th class="px-6 py-4 text-left">Party</th>
-                                    <th class="px-6 py-4 text-right">0-30 Days</th>
-                                    <th class="px-6 py-4 text-right">31-60 Days</th>
-                                    <th class="px-6 py-4 text-right">61-90 Days</th>
-                                    <th class="px-6 py-4 text-right">90+ Days</th>
+                                    @foreach ($periodLabels as $label)
+                                        <th class="px-6 py-4 text-right">{{ $label }}</th>
+                                    @endforeach
                                     <th class="px-6 py-4 text-right">Total Due</th>
                                 </tr>
                             </thead>
@@ -78,10 +85,9 @@
                                             <div class="font-bold text-gray-900 dark:text-white">{{ $row['party']->name ?? 'Unknown' }}</div>
                                             <div class="text-xs text-gray-500">{{ $row['party']->phone ?? '' }}</div>
                                         </td>
-                                        <td class="px-6 py-4 whitespace-nowrap text-right text-gray-600 dark:text-gray-400">{{ number_format($row['bucket_0_30'], 2) }}</td>
-                                        <td class="px-6 py-4 whitespace-nowrap text-right text-gray-600 dark:text-gray-400">{{ number_format($row['bucket_31_60'], 2) }}</td>
-                                        <td class="px-6 py-4 whitespace-nowrap text-right text-orange-600 dark:text-orange-400 font-bold">{{ number_format($row['bucket_61_90'], 2) }}</td>
-                                        <td class="px-6 py-4 whitespace-nowrap text-right text-red-600 dark:text-red-400 font-black">{{ number_format($row['bucket_90_plus'], 2) }}</td>
+                                        @foreach (['bucket_1', 'bucket_2', 'bucket_3', 'bucket_4'] as $bucket)
+                                            <td class="px-6 py-4 whitespace-nowrap text-right {{ $loop->index === 2 ? 'text-orange-600 dark:text-orange-400 font-bold' : ($loop->index === 3 ? 'text-red-600 dark:text-red-400 font-black' : 'text-gray-600 dark:text-gray-400') }}">{{ number_format($row[$bucket], 2) }}</td>
+                                        @endforeach
                                         <td class="px-6 py-4 whitespace-nowrap text-right font-black text-gray-900 dark:text-gray-100">{{ number_format($row['total'], 2) }}</td>
                                     </tr>
                                 @empty
@@ -96,10 +102,9 @@
                                 <tfoot>
                                     <tr class="bg-gray-100 dark:bg-gray-700 font-black text-sm">
                                         <td class="px-6 py-4 text-right uppercase tracking-widest text-[10px]">Total</td>
-                                        <td class="px-6 py-4 text-right">{{ number_format($section['rows']->sum('bucket_0_30'), 2) }}</td>
-                                        <td class="px-6 py-4 text-right">{{ number_format($section['rows']->sum('bucket_31_60'), 2) }}</td>
-                                        <td class="px-6 py-4 text-right">{{ number_format($section['rows']->sum('bucket_61_90'), 2) }}</td>
-                                        <td class="px-6 py-4 text-right">{{ number_format($section['rows']->sum('bucket_90_plus'), 2) }}</td>
+                                        @foreach (['bucket_1', 'bucket_2', 'bucket_3', 'bucket_4'] as $bucket)
+                                            <td class="px-6 py-4 text-right">{{ number_format($section['rows']->sum($bucket), 2) }}</td>
+                                        @endforeach
                                         <td class="px-6 py-4 text-right">{{ $settings->currency_symbol }} {{ number_format($section['rows']->sum('total'), 2) }}</td>
                                     </tr>
                                 </tfoot>
