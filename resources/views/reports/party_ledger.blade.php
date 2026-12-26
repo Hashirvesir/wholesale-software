@@ -167,11 +167,11 @@
                     </div>
                     <div
                         class="bg-white dark:bg-gray-800 p-6 rounded-3xl shadow-xl border border-gray-100 dark:border-gray-700 bg-indigo-50/50">
-                        <span class="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-1">Final
-                            Net Balance</span>
+                        <span class="text-[10px] font-black uppercase text-gray-400 tracking-widest block mb-1">Party
+                            Balance (All Warehouses)</span>
                         <span
-                            class="text-xl font-black {{ $finalBalance >= 0 ? 'text-indigo-600' : 'text-orange-600' }}">
-                            {{ number_format(abs($finalBalance), 2) }} {{ $finalBalance >= 0 ? 'Dr' : 'Cr' }}
+                            class="text-xl font-black {{ $partyBalanceAsOfEndDate >= 0 ? 'text-indigo-600' : 'text-orange-600' }}">
+                            {{ number_format(abs($partyBalanceAsOfEndDate), 2) }} {{ $partyBalanceAsOfEndDate >= 0 ? 'Dr' : 'Cr' }}
                         </span>
                     </div>
                 </div>
@@ -441,9 +441,8 @@
                                 <tfoot>
                                     <tr class="bg-gray-100 dark:bg-gray-700 font-black">
                                         <td colspan="2"
-                                            class="px-6 py-4 text-right uppercase tracking-widest text-[10px]">Total
-                                            for
-                                            Period</td>
+                                            class="px-6 py-4 text-right uppercase tracking-widest text-[10px]">Period
+                                            Totals / Ledger Closing Balance</td>
                                         <td class="px-6 py-4 text-right font-mono text-red-600 italic">
                                             {{ number_format($totalDebit, 2) }}</td>
                                         <td class="px-6 py-4 text-right font-mono text-green-600 italic">
