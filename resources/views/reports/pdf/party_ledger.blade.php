@@ -19,7 +19,9 @@
                         <strong>Warehouse:</strong> {{ $warehouses->firstWhere('id', $selectedWarehouseId)?->name }}<br>
                     @endif
                     <strong>Opening Balance:</strong> {{ $settings->currency_symbol }}
-                    {{ number_format(abs($openingBalance), 2) }} {{ $openingBalance >= 0 ? 'Rec' : 'Pay' }}
+                    {{ number_format(abs($openingBalance), 2) }} {{ $openingBalance >= 0 ? 'Rec' : 'Pay' }}<br>
+                    <strong>Party Balance (All Warehouses):</strong> {{ $settings->currency_symbol }}
+                    {{ number_format(abs($partyBalanceAsOfEndDate), 2) }} {{ $partyBalanceAsOfEndDate >= 0 ? 'Rec' : 'Pay' }}
                 </td>
             </tr>
         </table>
@@ -89,7 +91,7 @@
         </tbody>
         <tfoot>
             <tr class="font-bold" style="background: #f9f9f9;">
-                <td colspan="3" class="text-right">Totals / Closing Balance</td>
+                <td colspan="3" class="text-right">Period Totals / Ledger Closing Balance</td>
                 <td class="text-right">{{ number_format($totalDebit, 2) }}</td>
                 <td class="text-right">{{ number_format($totalCredit, 2) }}</td>
                 <td class="text-right" style="font-size: 13px;">{{ number_format(abs($currentBalance), 2) }}

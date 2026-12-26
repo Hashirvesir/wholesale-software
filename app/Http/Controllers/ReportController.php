@@ -161,6 +161,7 @@ class ReportController extends Controller
         
         $entries = [];
         $openingBalance = 0;
+        $partyBalanceAsOfEndDate = 0;
         $totalDebit = 0;
         $totalCredit = 0;
 
@@ -175,6 +176,18 @@ class ReportController extends Controller
                     $baseOpening = -$baseOpening;
                 }
             }
+
+            // The party's overall balance is global. Keep it independent from the
+            // warehouse filter, which only scopes the statement rows and their running balance.
+            $globalOpening = $party->balance_type === 'credit'
+                ? -(float) $party->opening_balance
+                : (float) $party->opening_balance;
+            $partyImpactAsOfEndDate = LedgerEntry::where('party_id', $selectedPartyId)
+                ->where('date', '<=', $endDate)
+                ->select(DB::raw('SUM(debit) - SUM(credit) as net_impact'))
+                ->first()
+                ->net_impact ?? 0;
+            $partyBalanceAsOfEndDate = $globalOpening + (float) $partyImpactAsOfEndDate;
 
             // 2. Add impact of all ledger entries BEFORE start date
             $previousImpactQuery = LedgerEntry::where('party_id', $selectedPartyId)
@@ -268,6 +281,7 @@ class ReportController extends Controller
             'endDate', 
             'entries', 
             'openingBalance',
+            'partyBalanceAsOfEndDate',
             'totalDebit',
             'totalCredit',
             'settings'
